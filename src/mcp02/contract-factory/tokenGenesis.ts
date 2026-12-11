@@ -22,14 +22,19 @@ function loadTokenGenesisDesc(version: number) {
 }
 
 export class TokenGenesis extends ContractAdapter {
-  private constuctParams: {}
+  private constuctParams: { tokenCodeHash?: Bytes }
   public readonly version: number
   private _formatedDataPart: ftProto.FormatedDataPart
 
-  constructor(constuctParams: {}, version: number = 2) {
+  constructor(constuctParams: { tokenCodeHash?: Bytes } = {}, version: number = 2) {
     let desc = loadTokenGenesisDesc(version)
     let ClassObj = buildContractClass(desc)
-    let contract = new ClassObj()
+    let contract =
+      version === 3
+        ? new ClassObj(
+            constuctParams.tokenCodeHash || new Bytes(TokenGenesisFactory.tokenCodeHashV3)
+          )
+        : new ClassObj()
     super(contract)
 
     this.constuctParams = constuctParams
@@ -131,6 +136,7 @@ export class TokenGenesis extends ContractAdapter {
 export class TokenGenesisFactory {
   public static lockingScriptSize: number
   public static lockingScriptSizeV3: number
+  public static tokenCodeHashV3: string = 'f3bf58064d4a814149df16fea71d3f69c30460ee'
 
   public static getLockingScriptSize(version: number = 2) {
     return version === 3 ? this.lockingScriptSizeV3 : this.lockingScriptSize

@@ -9,6 +9,7 @@ import "../backtrace.scrypt";
  * TokenProto header on the minted token output.
  */
 contract TokenGenesisV3 {
+    bytes tokenCodeHash;
 
     public function unlock(
         SigHashPreimage txPreimage,
@@ -68,6 +69,7 @@ contract TokenGenesisV3 {
         require(TokenProto.getTokenMetaData(genesisScript, genesisScriptLen) == TokenProto.getTokenMetaData(tokenScript, tokenScriptLen));
         require(TokenProto.checkProtoHeader(tokenScript, tokenScriptLen));
         require(TokenProto.checkDataLen(tokenScript, tokenScriptLen));
+        require(TokenProto.getScriptCodeHash(tokenScript, tokenScriptLen) == this.tokenCodeHash);
         require(TokenProto.getTokenAmount(tokenScript, tokenScriptLen) > 0);
         require(TokenProto.getTokenAddress(tokenScript, tokenScriptLen) != TokenProto.BURN_ADDRESS);
 
@@ -97,6 +99,8 @@ contract TokenGenesisV3 {
         bytes senderAddress = TokenProto.getTokenAddress(genesisScript, genesisScriptLen);
         require(senderAddress != TokenProto.BURN_ADDRESS);
         require(senderAddress == hash160(pubKey));
+        require(len(sig) > 0);
+        require(sig[len(sig) - 1 :] == b'41');
         require(checkSig(sig, pubKey));
 
         require(Tx.checkPreimageSigHashType(txPreimage, ProtoHeader.SIG_HASH_ALL));

@@ -105,15 +105,15 @@ export function determineCodehashVersion(codehash: string) {
 
 function checkParamReceivers(receivers: TokenReceiver[]) {
   const ErrorName = 'ReceiversFormatError'
-  if (isNull(receivers)) {
+  if (isNull(receivers) || !Array.isArray(receivers)) {
     throw new CodeError(ErrCode.EC_INVALID_ARGUMENT, `${ErrorName}: param should not be null`)
   }
-  if (receivers.length > 0) {
-    let receiver = receivers[0]
-    if (isNull(receiver.address) || isNull(receiver.amount)) {
+  for (let i = 0; i < receivers.length; i++) {
+    let receiver = receivers[i]
+    if (isNull(receiver) || isNull(receiver.address) || isNull(receiver.amount)) {
       throw new CodeError(
         ErrCode.EC_INVALID_ARGUMENT,
-        `${ErrorName}-valid format example
+        `${ErrorName}-valid format example (invalid entry at index ${i})
       [
         {
           address: "mtjjuRuA84b2qVyo28AyJQ8AoUmpbWEqs3",
@@ -124,7 +124,14 @@ function checkParamReceivers(receivers: TokenReceiver[]) {
       )
     }
 
-    let amount = new BN(receiver.amount.toString())
+    let amountStr = receiver.amount.toString().trim()
+    if (!/^-?\d+$/.test(amountStr)) {
+      throw new CodeError(
+        ErrCode.EC_INVALID_ARGUMENT,
+        `${ErrorName}: receiver[${i}] amount must be an integer string but got ${receiver.amount}`
+      )
+    }
+    let amount = new BN(amountStr)
     if (amount.lten(0)) {
       throw `receiver amount must greater than 0 but now is ${receiver.amount}`
     }

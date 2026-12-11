@@ -40,6 +40,25 @@ type ContractConfig = {
   tokenTransferCheckSizes: number[]
 }
 
+export const FROZEN_FT_V3_CODEHASHES = {
+  tokenCodeHash: 'f3bf58064d4a814149df16fea71d3f69c30460ee',
+  tokenGenesisCodeHash: '838a83f775adfed0a133229d91e76d843db8fee0',
+  transferCheckCodeHashArray: [
+    'ffb6add42a61d3547a3865e81c292e8d8eb52411',
+    'e1ff035979d47f61d56968e54db9e5fb440d2069',
+    'b383039f733b1e2e5fd20289cd9517d64cba43b0',
+    'dfb65bec12540ad02a1b808987fbc9c7dd2acade',
+    '56522c06f3ab7654a4a7fbf60b0045f32cdd1c2a',
+  ],
+  unlockContractCodeHashArray: [
+    'ee6ff71d4769682d8f75e993e0bccb67aae30097',
+    '88ba55653c7ae124d0e97d9d0bace80113aa4eed',
+    'acec77afd75c44915082d8c43a04ec6389727187',
+    'c8c90279cea508d6279ba81f70567dd78a17293d',
+    '579bf91c1a328baf96b4236dcea656bdefa9d18a',
+  ],
+} as const
+
 export class ContractUtil {
   static transferCheckCodeHashArray: Bytes[]
   static unlockContractCodeHashArray: Bytes[]
@@ -86,14 +105,13 @@ export class ContractUtil {
       v.lockingScriptSize = TokenUnlockContractCheckFactory.calLockingScriptSize(v.type, 2)
     })
 
-    // Initialize MCP02 FT v3 artifacts
+    // Initialize MCP02 FT v3 artifacts (TokenV3 MUST be initialized before TokenGenesisV3 so tokenCodeHashV3 is bound)
     this.transferCheckCodeHashArrayV3 = getTokenTransferCheckCodeHashArray(3).map(
       (v) => new Bytes(v)
     )
     this.unlockContractCodeHashArrayV3 = getTokenUnlockContractCheckCodeHashArray(3).map(
       (v) => new Bytes(v)
     )
-    TokenGenesisFactory.lockingScriptSizeV3 = TokenGenesisFactory.calLockingScriptSize(3)
     TokenFactory.lockingScriptSizeV3 = TokenFactory.calLockingScriptSize(3)
     TokenTransferCheckFactory.tokenTransferTypeInfos.forEach((v) => {
       v.lockingScriptSizeV3 = TokenTransferCheckFactory.calLockingScriptSize(v.type, 3)
@@ -111,9 +129,37 @@ export class ContractUtil {
 
     let tokenContractV3 = TokenFactory.getDummyInstance(3)
     tokenContractV3.setDataPart('')
+    this.tokenCodeHashV3 = tokenContractV3.getCodeHash()
+    TokenGenesisFactory.tokenCodeHashV3 = this.tokenCodeHashV3
+    TokenGenesisFactory.lockingScriptSizeV3 = TokenGenesisFactory.calLockingScriptSize(3)
     let genesisContractV3 = TokenGenesisFactory.getDummyInstance(3)
     genesisContractV3.setDataPart('')
     this.tokenGenesisCodeHashV3 = genesisContractV3.getCodeHash()
-    this.tokenCodeHashV3 = tokenContractV3.getCodeHash()
+
+    // Startup fail-closed assertion against frozen FT v3 codeHashes (Agent-A A-1)
+    if (this.tokenCodeHashV3 !== FROZEN_FT_V3_CODEHASHES.tokenCodeHash) {
+      throw new Error(
+        `FT v3 tokenCodeHash mismatch: got ${this.tokenCodeHashV3}, expected ${FROZEN_FT_V3_CODEHASHES.tokenCodeHash}`
+      )
+    }
+    if (this.tokenGenesisCodeHashV3 !== FROZEN_FT_V3_CODEHASHES.tokenGenesisCodeHash) {
+      throw new Error(
+        `FT v3 tokenGenesisCodeHash mismatch: got ${this.tokenGenesisCodeHashV3}, expected ${FROZEN_FT_V3_CODEHASHES.tokenGenesisCodeHash}`
+      )
+    }
+    const gotTransfer = this.transferCheckCodeHashArrayV3.map((b) => b.value)
+    if (
+      gotTransfer.length !== FROZEN_FT_V3_CODEHASHES.transferCheckCodeHashArray.length ||
+      gotTransfer.some((h, i) => h !== FROZEN_FT_V3_CODEHASHES.transferCheckCodeHashArray[i])
+    ) {
+      throw new Error(`FT v3 transferCheckCodeHashArray mismatch: ${JSON.stringify(gotTransfer)}`)
+    }
+    const gotUnlock = this.unlockContractCodeHashArrayV3.map((b) => b.value)
+    if (
+      gotUnlock.length !== FROZEN_FT_V3_CODEHASHES.unlockContractCodeHashArray.length ||
+      gotUnlock.some((h, i) => h !== FROZEN_FT_V3_CODEHASHES.unlockContractCodeHashArray[i])
+    ) {
+      throw new Error(`FT v3 unlockContractCodeHashArray mismatch: ${JSON.stringify(gotUnlock)}`)
+    }
   }
 }

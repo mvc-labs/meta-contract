@@ -32,8 +32,14 @@ contract TokenUnlockContractCheck {
         // check if other output is the same token output
         require(len(output) == sum + 8);
         bytes script = output[8 + offset :];
-        if (tokenScriptLen == len(script)) {
-            require(TokenProto.getTokenID(script, tokenScriptLen) != tokenID);
+        int scriptLen = len(script);
+        if (scriptLen == tokenScriptLen) {
+            require(TokenProto.getTokenID(script, scriptLen) != tokenID);
+        }
+        else if (scriptLen >= TokenProto.DATA_LEN + 1) {
+            if (TokenProto.checkDataLen(script, scriptLen)) {
+                require(TokenProto.getTokenID(script, scriptLen) != tokenID);
+            }
         }
         return true;
     }
@@ -67,6 +73,7 @@ contract TokenUnlockContractCheck {
         int tokenOutputSatoshis,
         bytes otherOutputArray) {
 
+        require(Utils.fromLEUnsigned(SigHash.nVersion(txPreimage)) == ProtoHeader.TX_VERSION);
         require(hash256(prevouts) == SigHash.hashPrevouts(txPreimage));
 
         bytes thisScript = SigHash.scriptCode(txPreimage);
@@ -100,7 +107,7 @@ contract TokenUnlockContractCheck {
         bool isBurn = true;
         bool hasBurningAddress = false;
         int sumInputToken = 0;
-        require(nSenders <= MAX_INPUT);
+        require(nSenders > 0 && nSenders <= MAX_INPUT);
         // max support loop num input token
         int prevIndex = -1;
         int hashProofPos = 0;

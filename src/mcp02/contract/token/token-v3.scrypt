@@ -75,8 +75,10 @@ contract TokenV3 {
             // pin unused contractScript to empty bytes to eliminate witness bloat / txid malleability
             require(contractScript == b'');
 
-            // authorize P2PKH holder
+            // authorize P2PKH holder (enforce SIGHASH_ALL | FORKID = 0x41)
             require(hash160(senderPubKey) == senderAddress);
+            require(len(senderSig) > 0);
+            require(senderSig[len(senderSig) - 1 :] == b'41');
             require(checkSig(senderSig, senderPubKey));
         }
         else if (operation == TokenProto.OP_UNLOCK_FROM_CONTRACT) {

@@ -161,9 +161,9 @@ describe('MCP02 FT v3 SDK & Backward Compatibility (Real MVC VM)', () => {
   const burnAddr = new mvc.Address(BURN_ADDRESS, network)
 
   it('exposes exact R2-audited FT v3 codeHashes, version detection, and fixed TOKEN_UNLOCK_TYPE hashIndex mapping', () => {
-    expect(FtContractUtil.tokenCodeHashV3).to.equal('2ea7183ed798be2828f16107fb42391412bb126e')
+    expect(FtContractUtil.tokenCodeHashV3).to.equal('f3bf58064d4a814149df16fea71d3f69c30460ee')
     expect(FtContractUtil.tokenGenesisCodeHashV3).to.equal(
-      'c56f3ab89e0af16da2e5d9622688a573129fb7e0'
+      '838a83f775adfed0a133229d91e76d843db8fee0'
     )
     expect(FtContractUtil.transferCheckCodeHashArrayV3.map((b) => b.value)).to.deep.equal([
       'ffb6add42a61d3547a3865e81c292e8d8eb52411',
@@ -175,9 +175,9 @@ describe('MCP02 FT v3 SDK & Backward Compatibility (Real MVC VM)', () => {
     expect(FtContractUtil.unlockContractCodeHashArrayV3.map((b) => b.value)).to.deep.equal([
       'ee6ff71d4769682d8f75e993e0bccb67aae30097',
       '88ba55653c7ae124d0e97d9d0bace80113aa4eed',
-      'dc4929dbf06622a39cf1df5e9673e742bfb5abe3',
-      'bf75724ee58035e6d3625db1daf0d49ac26bfd7c',
-      '533209147773bf253794b0c052fcb87cce3ad9b1',
+      'acec77afd75c44915082d8c43a04ec6389727187',
+      'c8c90279cea508d6279ba81f70567dd78a17293d',
+      '579bf91c1a328baf96b4236dcea656bdefa9d18a',
     ])
 
     expect(determineCodehashVersion(FtContractUtil.tokenCodeHashV3)).to.equal(3)
@@ -419,5 +419,82 @@ describe('MCP02 FT v3 SDK & Backward Compatibility (Real MVC VM)', () => {
     })
     verifyAllInputs(burnRes.routeCheckTx, api.txMap)
     verifyAllInputs(burnRes.tx, api.txMap)
+  })
+
+  it('validates ALL receivers in checkParamReceivers (not only index 0) [Agent-A A-4]', async () => {
+    const api = new InMemoryApi(network)
+    api.addTx(makeFundingTx(purseAddr, 50_000_000, 3))
+    const ftManager = new FtManager({
+      network,
+      purse: purseWif,
+      feeb: 1,
+      debug: true,
+    })
+    ;(ftManager as any)._api = api
+
+    const genRes = await ftManager.genesis({
+      tokenName: 'CHK_RCV',
+      tokenSymbol: 'CRCV',
+      decimalNum: 8,
+      genesisWif: issuerWif,
+    })
+    await ftManager.mint({
+      sensibleId: genRes.sensibleId,
+      genesisWif: issuerWif,
+      receiverAddress: aliceAddr.toString(),
+      tokenAmount: '100000000',
+      allowIncreaseMints: false,
+    })
+
+    // Index 1 has zero amount -> must reject!
+    let zeroRejected = false
+    try {
+      await ftManager.transfer({
+        codehash: genRes.codehash,
+        genesis: genRes.genesis,
+        senderWif: aliceWif,
+        receivers: [
+          { address: bobAddr.toString(), amount: '1000' },
+          { address: aliceAddr.toString(), amount: '0' },
+        ],
+      })
+    } catch (e) {
+      zeroRejected = true
+    }
+    expect(zeroRejected).to.equal(true)
+
+    // Index 1 has negative amount -> must reject!
+    let negRejected = false
+    try {
+      await ftManager.transfer({
+        codehash: genRes.codehash,
+        genesis: genRes.genesis,
+        senderWif: aliceWif,
+        receivers: [
+          { address: bobAddr.toString(), amount: '1000' },
+          { address: aliceAddr.toString(), amount: '-500' },
+        ],
+      })
+    } catch (e) {
+      negRejected = true
+    }
+    expect(negRejected).to.equal(true)
+
+    // Index 1 has missing address -> must reject!
+    let nullAddrRejected = false
+    try {
+      await ftManager.transfer({
+        codehash: genRes.codehash,
+        genesis: genRes.genesis,
+        senderWif: aliceWif,
+        receivers: [
+          { address: bobAddr.toString(), amount: '1000' },
+          { address: null as any, amount: '500' },
+        ],
+      })
+    } catch (e) {
+      nullAddrRejected = true
+    }
+    expect(nullAddrRejected).to.equal(true)
   })
 })

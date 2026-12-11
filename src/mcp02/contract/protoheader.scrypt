@@ -13,6 +13,7 @@ library ProtoHeader {
     static const int UNIQUE_ID_LEN = 20;
     static const int TX_HASH_LEN = 32;
     static const int BLOCK_NUM_LEN = 4;
+    static const int TIMESTAMP_LEN = 4;
 
     static const int PROTO_VERSION_LEN = 4;
     static const int PROTO_TYPE_LEN = 4;
@@ -23,9 +24,16 @@ library ProtoHeader {
     static const bytes NULL_GENESIS_TXID = b'000000000000000000000000000000000000000000000000000000000000000000000000';
     static const int TX_VERSION = 10;
 
+    static const bytes NULL_ADDRESS = b'0000000000000000000000000000000000000000';
+
     static const SigHashType SIG_HASH_ALL = SigHash.ALL | SigHash.FORKID;
     static const SigHashType SIG_HASH_SINGLE = SigHash.SINGLE | SigHash.FORKID;
 
     static const int PROTO_HEADER_OFFSET = ProtoHeader.HEADER_LEN + DATA_VERSION_LEN;
 
+    static function getScriptCode(bytes script, int slen) : bytes {
+        int dataLen = Utils.fromLEUnsigned(script[slen - 5: slen - 1]) + 5;
+        bytes scriptCode = script[: slen - dataLen];
+        return scriptCode;
+    }
 }
