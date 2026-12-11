@@ -29,15 +29,29 @@ import {
 import * as ftProto from '../contract-proto/token.proto'
 import { ContractUtil } from '../contractUtil'
 
+function loadTokenDesc(version: number) {
+  if (version === 3) {
+    return require('../contract-desc/token-v3_desc.json')
+  }
+  if (version === 2) {
+    return require('../contract-desc/token-v2_desc.json')
+  }
+  return require('../contract-desc/token_desc.json')
+}
+
 export class Token extends ContractAdapter {
   private constuctParams: {
     transferCheckCodeHashArray: Bytes[]
     unlockContractCodeHashArray: Bytes[]
   }
+  public readonly version: number
   private _formatedDataPart: ftProto.FormatedDataPart
 
-  constructor(constuctParams: { transferCheckCodeHashArray: Bytes[]; unlockContractCodeHashArray: Bytes[] }, version: number = 2) {
-    let desc = version === 2 ? require('../contract-desc/token-v2_desc.json') : require('../contract-desc/token_desc.json')
+  constructor(
+    constuctParams: { transferCheckCodeHashArray: Bytes[]; unlockContractCodeHashArray: Bytes[] },
+    version: number = 2
+  ) {
+    let desc = loadTokenDesc(version)
     let ClassObj = buildContractClass(desc)
     let contract = new ClassObj(
       constuctParams.transferCheckCodeHashArray,
@@ -46,18 +60,19 @@ export class Token extends ContractAdapter {
     super(contract)
 
     this.constuctParams = constuctParams
+    this.version = version
     this._formatedDataPart = {}
   }
 
-  static fromASM(asm: string) {
-    let desc = require('../contract-desc/token-v2_desc.json')
+  static fromASM(asm: string, version: number = 2) {
+    let desc = loadTokenDesc(version)
     let ClassObj = buildContractClass(desc)
     let contract = ClassObj.fromASM(asm)
     return contract
   }
 
   clone() {
-    let contract = new Token(this.constuctParams)
+    let contract = new Token(this.constuctParams, this.version)
     contract.setFormatedDataPart(this.getFormatedDataPart())
     return contract
   }
@@ -89,6 +104,7 @@ export class Token extends ContractAdapter {
     // contract
     contractInputIndex,
     contractTxOutputProof,
+    contractScript,
 
     // unlockCheck
     amountCheckHashIndex,
@@ -119,11 +135,47 @@ export class Token extends ContractAdapter {
     senderSig?: Sig // only transfer need
     contractInputIndex: number
     contractTxOutputProof: Bytes
+    contractScript?: Bytes // required by FT v3 OP_UNLOCK_FROM_CONTRACT (empty Bytes('') for OP_TRANSFER / burn)
     operation: ftProto.FT_OP_TYPE
   }) {
     if (operation != ftProto.FT_OP_TYPE.TRANSFER) {
       senderPubKey = new PubKey('00')
       senderSig = new Sig('00')
+    }
+
+    if (this.version === 3) {
+      const resolvedContractScript = contractScript ?? new Bytes('')
+      return this._contract.unlock(
+        txPreimage,
+        prevouts,
+
+        // amountCheck
+        tokenInputIndex,
+        amountCheckHashIndex,
+        amountCheckInputIndex,
+        amountCheckTxOutputProofInfo,
+        amountCheckScript,
+
+        // token
+        prevTokenInputIndex,
+        prevTokenAddress,
+        prevTokenAmount,
+        tokenTxHeader,
+        tokenTxInputProof,
+        prevTokenTxOutputProof,
+
+        // sig data
+        senderPubKey,
+        senderSig,
+
+        // contract
+        contractInputIndex,
+        contractTxOutputProof,
+        resolvedContractScript,
+
+        // op
+        operation
+      ) as FunctionCall
     }
 
     return this._contract.unlock(
@@ -235,9 +287,10 @@ export class Token extends ContractAdapter {
 
 export class TokenFactory {
   public static lockingScriptSize: number
+  public static lockingScriptSizeV3: number
 
-  public static getLockingScriptSize() {
-    return this.lockingScriptSize
+  public static getLockingScriptSize(version: number = 2) {
+    return version === 3 ? this.lockingScriptSizeV3 : this.lockingScriptSize
   }
 
   public static createContract(
@@ -245,25 +298,28 @@ export class TokenFactory {
     unlockContractCodeHashArray: Bytes[],
     version: number = 2
   ): Token {
-    return new Token({
-      transferCheckCodeHashArray,
-      unlockContractCodeHashArray,
-    }, version)
+    return new Token(
+      {
+        transferCheckCodeHashArray,
+        unlockContractCodeHashArray,
+      },
+      version
+    )
   }
 
-  public static getDummyInstance() {
+  public static getDummyInstance(version: number = 2) {
     let contract = this.createContract(
-      ContractUtil.transferCheckCodeHashArray,
-      ContractUtil.unlockContractCodeHashArray
+      ContractUtil.getTransferCheckCodeHashArray(version),
+      ContractUtil.getUnlockContractCodeHashArray(version),
+      version
     )
-    // contract.setFormatedDataPart({})
     contract.setDataPart('')
 
     return contract
   }
 
-  public static calLockingScriptSize() {
-    let contract = this.getDummyInstance()
+  public static calLockingScriptSize(version: number = 2) {
+    let contract = this.getDummyInstance(version)
     return (contract.lockingScript as mvc.Script).toBuffer().length
   }
 
@@ -274,47 +330,5 @@ export class TokenFactory {
     tokenOutputLen: number
   ) {
     return 1000 // TODO:!!
-    let contract = this.getDummyInstance()
-    const preimage = getPreimage(dummyTx, contract.lockingScript.toASM(), 1)
-    const sig = Buffer.from(PLACE_HOLDER_SIG, 'hex')
-    const rabinMsg = dummyPayload
-    const rabinPaddingArray: Bytes[] = []
-    const rabinSigArray: Int[] = []
-    const rabinPubKeyIndexArray: number[] = []
-    const rabinPubKeyArray: Int[] = []
-    for (let i = 0; i < ftProto.SIGNER_VERIFY_NUM; i++) {
-      rabinPaddingArray.push(new Bytes(dummyPadding))
-      rabinSigArray.push(new Int(BN.fromString(dummySigBE, 16).toString(10)))
-      rabinPubKeyIndexArray.push(i)
-      rabinPubKeyArray.push(new Int(dummyRabinPubKey.toString(10)))
-    }
-    const tokenInputIndex = 0
-    let prevouts = Buffer.alloc(0)
-    const indexBuf = TokenUtil.getUInt32Buf(0)
-    const txidBuf = TokenUtil.getTxIdBuf(dummyTxId)
-    for (let i = 0; i < tokenInputLen + bsvInputLen + 1; i++) {
-      prevouts = Buffer.concat([prevouts, txidBuf, indexBuf])
-    }
-    const routeCheckInputIndex = 0
-    let routeCheckTx = new mvc.Transaction(dummyTx.serialize(true))
-    routeCheckTx.addOutput(
-      new mvc.Transaction.Output({
-        script: routeCheckContact.lockingScript,
-        satoshis: 10000,
-      })
-    )
-
-    return 1000
-    // let unlockedContract = contract.unlock({
-    //   txPreimage: new SigHashPreimage(toHex(preimage)),
-    //   prevouts: new Bytes(toHex(prevouts)),
-    //   tokenInputIndex,
-    //   prevTokenAddress: new Bytes(toHex(dummyAddress.hashBuffer)),
-    //   prevTokenAmount: new Int('1000000000'),
-    //   senderPubKey: new PubKey(toHex(dummyPk)),
-    //   senderSig: new Sig(toHex(sig)),
-    //   operation: ftProto.FT_OP_TYPE.TRANSFER,
-    // })
-    // return (unlockedContract.toScript() as mvc.Script).toBuffer().length
   }
 }

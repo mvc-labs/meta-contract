@@ -1,32 +1,17 @@
 import * as BN from '../../bn.js'
-import * as mvc from '../../mvc'
 import { ContractAdapter } from '../../common/ContractAdapter'
-import {
-  dummyAddress,
-  dummyCodehash,
-  dummyPadding,
-  dummyPayload,
-  dummyRabinPubKey,
-  dummyRabinPubKeyHashArray,
-  dummySigBE,
-  dummyTx,
-  dummyTxId,
-} from '../../common/dummy'
-import * as TokenUtil from '../../common/tokenUtil'
-import { PLACE_HOLDER_SIG } from '../../common/utils'
+import { dummyAddress, dummyCodehash } from '../../common/dummy'
 import {
   buildContractClass,
   Bytes,
   FunctionCall,
-  getPreimage,
   Int,
   Ripemd160,
   SigHashPreimage,
   toHex,
 } from '../../scryptlib'
-import { SIGNER_VERIFY_NUM } from '../contract-proto/token.proto'
 import * as proto from '../contract-proto/tokenTransferCheck.proto'
-import { TokenFactory } from './token'
+
 export enum TOKEN_TRANSFER_TYPE {
   IN_3_OUT_3 = 1,
   IN_6_OUT_6,
@@ -42,67 +27,90 @@ let _tokenTransferTypeInfos = [
     in: 3,
     out: 3,
     lockingScriptSize: 0,
+    lockingScriptSizeV3: 0,
   },
   {
     type: TOKEN_TRANSFER_TYPE.IN_6_OUT_6,
     in: 6,
     out: 6,
     lockingScriptSize: 0,
+    lockingScriptSizeV3: 0,
   },
   {
     type: TOKEN_TRANSFER_TYPE.IN_10_OUT_10,
     in: 10,
     out: 10,
     lockingScriptSize: 0,
+    lockingScriptSizeV3: 0,
   },
   {
     type: TOKEN_TRANSFER_TYPE.IN_20_OUT_3,
     in: 20,
     out: 3,
     lockingScriptSize: 0,
+    lockingScriptSizeV3: 0,
   },
   {
     type: TOKEN_TRANSFER_TYPE.IN_3_OUT_100,
     in: 3,
     out: 100,
     lockingScriptSize: 0,
+    lockingScriptSizeV3: 0,
   },
 ]
+
+function loadTransferCheckDesc(checkType: TOKEN_TRANSFER_TYPE, version: number) {
+  if (version === 3) {
+    switch (checkType) {
+      case TOKEN_TRANSFER_TYPE.IN_3_OUT_3:
+        return require('../contract-desc/tokenTransferCheck-v3_desc.json')
+      case TOKEN_TRANSFER_TYPE.IN_6_OUT_6:
+        return require('../contract-desc/tokenTransferCheck-v3_6To6_desc.json')
+      case TOKEN_TRANSFER_TYPE.IN_10_OUT_10:
+        return require('../contract-desc/tokenTransferCheck-v3_10To10_desc.json')
+      case TOKEN_TRANSFER_TYPE.IN_3_OUT_100:
+        return require('../contract-desc/tokenTransferCheck-v3_3To100_desc.json')
+      case TOKEN_TRANSFER_TYPE.IN_20_OUT_3:
+        return require('../contract-desc/tokenTransferCheck-v3_20To3_desc.json')
+      default:
+        throw 'invalid checkType'
+    }
+  }
+
+  switch (checkType) {
+    case TOKEN_TRANSFER_TYPE.IN_3_OUT_3:
+      return require('../contract-desc/tokenTransferCheck_desc.json')
+    case TOKEN_TRANSFER_TYPE.IN_6_OUT_6:
+      return require('../contract-desc/tokenTransferCheck_6To6_desc.json')
+    case TOKEN_TRANSFER_TYPE.IN_10_OUT_10:
+      return require('../contract-desc/tokenTransferCheck_10To10_desc.json')
+    case TOKEN_TRANSFER_TYPE.IN_3_OUT_100:
+      return require('../contract-desc/tokenTransferCheck_3To100_desc.json')
+    case TOKEN_TRANSFER_TYPE.IN_20_OUT_3:
+      return require('../contract-desc/tokenTransferCheck_20To3_desc.json')
+    default:
+      throw 'invalid checkType'
+  }
+}
 
 export class TokenTransferCheck extends ContractAdapter {
   constuctParams: {
     checkType: TOKEN_TRANSFER_TYPE
+    version?: number
   }
+  public readonly version: number
   private _formatedDataPart: proto.FormatedDataPart
 
-  constructor(constuctParams: { checkType: TOKEN_TRANSFER_TYPE }) {
-    let desc
-
-    switch (constuctParams.checkType) {
-      case TOKEN_TRANSFER_TYPE.IN_3_OUT_3:
-        desc = require('../contract-desc/tokenTransferCheck_desc.json')
-        break
-      case TOKEN_TRANSFER_TYPE.IN_6_OUT_6:
-        desc = require('../contract-desc/tokenTransferCheck_6To6_desc.json')
-        break
-      case TOKEN_TRANSFER_TYPE.IN_10_OUT_10:
-        desc = require('../contract-desc/tokenTransferCheck_10To10_desc.json')
-        break
-      case TOKEN_TRANSFER_TYPE.IN_3_OUT_100:
-        desc = require('../contract-desc/tokenTransferCheck_3To100_desc.json')
-        break
-      case TOKEN_TRANSFER_TYPE.IN_20_OUT_3:
-        desc = require('../contract-desc/tokenTransferCheck_20To3_desc.json')
-        break
-      default:
-        throw 'invalid checkType'
-    }
+  constructor(constuctParams: { checkType: TOKEN_TRANSFER_TYPE; version?: number }) {
+    const version = constuctParams.version ?? 2
+    let desc = loadTransferCheckDesc(constuctParams.checkType, version)
 
     let ClassObj = buildContractClass(desc)
     let contract = new ClassObj()
     super(contract)
 
-    this.constuctParams = constuctParams
+    this.constuctParams = { checkType: constuctParams.checkType, version }
+    this.version = version
     this._formatedDataPart = {}
   }
 
@@ -132,7 +140,6 @@ export class TokenTransferCheck extends ContractAdapter {
 
     inputTokenAddressArray,
     inputTokenAmountArray,
-    // receiverSatoshiArray,
 
     tokenOutputSatoshis,
 
@@ -150,7 +157,6 @@ export class TokenTransferCheck extends ContractAdapter {
 
     inputTokenAddressArray: Bytes
     inputTokenAmountArray: Bytes
-    // receiverSatoshiArray: Bytes
     tokenOutputSatoshis: number
 
     changeSatoshis: Int
@@ -169,7 +175,6 @@ export class TokenTransferCheck extends ContractAdapter {
 
       inputTokenAddressArray,
       inputTokenAmountArray,
-      // receiverSatoshiArray,
 
       tokenOutputSatoshis,
 
@@ -187,11 +192,14 @@ export class TokenTransferCheckFactory {
     in: number
     out: number
     lockingScriptSize: number
+    lockingScriptSizeV3: number
   }[] = _tokenTransferTypeInfos
 
-  public static getLockingScriptSize(checkType: TOKEN_TRANSFER_TYPE) {
-    return this.tokenTransferTypeInfos.find((v) => v.type == checkType).lockingScriptSize
+  public static getLockingScriptSize(checkType: TOKEN_TRANSFER_TYPE, version: number = 2) {
+    const info = this.tokenTransferTypeInfos.find((v) => v.type == checkType)
+    return version === 3 ? info.lockingScriptSizeV3 : info.lockingScriptSize
   }
+
   public static getOptimumType(inCount: number, outCount: number) {
     let typeInfo = this.tokenTransferTypeInfos.find((v) => inCount <= v.in && outCount <= v.out)
     if (!typeInfo) {
@@ -200,18 +208,18 @@ export class TokenTransferCheckFactory {
     return typeInfo.type
   }
 
-  public static createContract(tokenTransferType: TOKEN_TRANSFER_TYPE) {
-    return new TokenTransferCheck({ checkType: tokenTransferType })
+  public static createContract(tokenTransferType: TOKEN_TRANSFER_TYPE, version: number = 2) {
+    return new TokenTransferCheck({ checkType: tokenTransferType, version })
   }
 
-  public static getDummyInstance(checkType: TOKEN_TRANSFER_TYPE) {
+  public static getDummyInstance(checkType: TOKEN_TRANSFER_TYPE, version: number = 2) {
     let v = this.tokenTransferTypeInfos.find((v) => v.type == checkType)
     let tokenInputArray = new Array(v.in).fill(0)
     let tokenOutputArray = new Array(v.out).fill({
       address: dummyAddress,
       tokenAmount: BN.Zero,
     })
-    let contract = this.createContract(v.type)
+    let contract = this.createContract(v.type, version)
     contract.setFormatedDataPart({
       nSenders: tokenInputArray.length,
       receiverTokenAmountArray: tokenOutputArray.map((v) => v.tokenAmount),
@@ -224,8 +232,8 @@ export class TokenTransferCheckFactory {
     return contract
   }
 
-  public static calLockingScriptSize(checkType: TOKEN_TRANSFER_TYPE): number {
-    let contract = this.getDummyInstance(checkType)
+  public static calLockingScriptSize(checkType: TOKEN_TRANSFER_TYPE, version: number = 2): number {
+    let contract = this.getDummyInstance(checkType, version)
     return contract.lockingScript.toBuffer().length
   }
 
@@ -237,86 +245,5 @@ export class TokenTransferCheckFactory {
     opreturnData: any
   ): number {
     return 1000 // TODO:!!!
-    let opreturnScriptHex = ''
-    if (opreturnData) {
-      let script = mvc.Script.buildSafeDataOut(opreturnData)
-      opreturnScriptHex = script.toHex()
-    }
-
-    let contract = this.getDummyInstance(checkType)
-    let tokenContractInstance = TokenFactory.getDummyInstance()
-
-    const preimage = getPreimage(dummyTx, contract.lockingScript.toASM(), 1)
-    const sig = Buffer.from(PLACE_HOLDER_SIG, 'hex')
-    const rabinMsg = dummyPayload
-    let checkRabinMsgArray = Buffer.alloc(0)
-    let checkRabinSigArray = Buffer.alloc(0)
-    let checkRabinPaddingArray = Buffer.alloc(0)
-    let paddingCountBuf = Buffer.alloc(2, 0)
-    paddingCountBuf.writeUInt16LE(dummyPadding.length / 2)
-    const padding = Buffer.alloc(dummyPadding.length / 2, 0)
-    padding.write(dummyPadding, 'hex')
-
-    const rabinPaddingArray: Bytes[] = []
-    const rabinSigArray: Int[] = []
-    const rabinPubKeyIndexArray: number[] = []
-    const rabinPubKeyArray: Int[] = []
-    const sigBuf = TokenUtil.toBufferLE(dummySigBE, TokenUtil.RABIN_SIG_LEN)
-    let inputTokenAddressArray = Buffer.alloc(0)
-    let inputTokenAmountArray = Buffer.alloc(0)
-    let tokenAmount = Buffer.alloc(8)
-    tokenAmount.writeInt32BE(100000)
-    for (let i = 0; i < tokenInputLen; i++) {
-      inputTokenAddressArray = Buffer.concat([inputTokenAddressArray, dummyAddress.toBuffer()])
-      inputTokenAmountArray = Buffer.concat([inputTokenAmountArray, tokenAmount])
-      for (let j = 0; j < SIGNER_VERIFY_NUM; j++) {
-        if (j == 0) {
-          checkRabinMsgArray = Buffer.concat([checkRabinMsgArray, Buffer.from(dummyPayload, 'hex')])
-        }
-
-        checkRabinSigArray = Buffer.concat([checkRabinSigArray, sigBuf])
-
-        checkRabinPaddingArray = Buffer.concat([checkRabinPaddingArray, paddingCountBuf, padding])
-      }
-    }
-    for (let i = 0; i < SIGNER_VERIFY_NUM; i++) {
-      rabinPaddingArray.push(new Bytes(dummyPadding))
-      rabinSigArray.push(new Int(BN.fromString(dummySigBE, 16).toString(10)))
-      rabinPubKeyIndexArray.push(i)
-      rabinPubKeyArray.push(new Int(dummyRabinPubKey.toString(10)))
-    }
-
-    const tokenInputIndex = 0
-    let prevouts = Buffer.alloc(0)
-    const indexBuf = TokenUtil.getUInt32Buf(0)
-    const txidBuf = TokenUtil.getTxIdBuf(dummyTxId)
-    for (let i = 0; i < tokenInputLen + bsvInputLen + 1; i++) {
-      prevouts = Buffer.concat([prevouts, txidBuf, indexBuf])
-    }
-
-    let receiverSatoshiArray = Buffer.alloc(0)
-    for (let i = 0; i < tokenOutputLen; i++) {
-      receiverSatoshiArray = Buffer.concat([receiverSatoshiArray, Buffer.alloc(8)])
-    }
-
-    return 1000
-    // let unlockedContract = contract.unlock({
-    //   txPreimage: new SigHashPreimage(toHex(preimage)),
-    //   tokenScript: new Bytes(tokenContractInstance.lockingScript.toHex()),
-    //   prevouts: new Bytes(toHex(prevouts)),
-    //   rabinMsgArray: new Bytes(toHex(checkRabinMsgArray)),
-    //   rabinPaddingArray: new Bytes(toHex(checkRabinPaddingArray)),
-    //   rabinSigArray: new Bytes(toHex(checkRabinSigArray)),
-    //   rabinPubKeyIndexArray,
-    //   rabinPubKeyVerifyArray: rabinPubKeyArray,
-    //   rabinPubKeyHashArray: new Bytes(toHex(dummyRabinPubKeyHashArray)),
-    //   inputTokenAddressArray: new Bytes(toHex(inputTokenAddressArray)),
-    //   inputTokenAmountArray: new Bytes(toHex(inputTokenAmountArray)),
-    //   receiverSatoshiArray: new Bytes(toHex(receiverSatoshiArray)),
-    //   changeSatoshis: new Int(1000),
-    //   changeAddress: new Ripemd160(toHex(dummyAddress.hashBuffer)),
-    //   opReturnScript: new Bytes(opreturnScriptHex),
-    // })
-    // return (unlockedContract.toScript() as mvc.Script).toBuffer().length
   }
 }

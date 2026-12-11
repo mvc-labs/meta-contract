@@ -1,0 +1,423 @@
+import { expect } from 'chai'
+import { FtManager, FtContractUtil, determineCodehashVersion, mvc, BN, API_NET } from '../../src'
+import {
+  TOKEN_UNLOCK_TYPE,
+  TokenUnlockContractCheckFactory,
+} from '../../src/mcp02/contract-factory/tokenUnlockContractCheck'
+import { BURN_ADDRESS } from '../../src/mcp02/constants'
+import * as ftProto from '../../src/mcp02/contract-proto/token.proto'
+
+const VERIFY_FLAGS =
+  mvc.Script.Interpreter.SCRIPT_VERIFY_STRICTENC |
+  mvc.Script.Interpreter.SCRIPT_VERIFY_DERSIG |
+  mvc.Script.Interpreter.SCRIPT_VERIFY_LOW_S |
+  mvc.Script.Interpreter.SCRIPT_VERIFY_MINIMALDATA |
+  mvc.Script.Interpreter.SCRIPT_VERIFY_NULLFAIL |
+  mvc.Script.Interpreter.SCRIPT_ENABLE_SIGHASH_FORKID |
+  mvc.Script.Interpreter.SCRIPT_ENABLE_MAGNETIC_OPCODES |
+  mvc.Script.Interpreter.SCRIPT_ENABLE_MONOLITH_OPCODES
+
+/**
+ * Verify EVERY input of a built MVC transaction using the real mvc.Script.Interpreter VM.
+ */
+function verifyAllInputs(tx: mvc.Transaction, txMap: Map<string, mvc.Transaction>) {
+  for (let i = 0; i < tx.inputs.length; i++) {
+    const input = tx.inputs[i]
+    const prevTxId = input.prevTxId.toString('hex')
+    const prevTx = txMap.get(prevTxId)
+    expect(prevTx, `missing prevTx ${prevTxId} for input ${i}`).to.not.equal(undefined)
+    const prevOut = prevTx!.outputs[input.outputIndex]
+    expect(prevOut, `missing prevOut ${prevTxId}:${input.outputIndex}`).to.not.equal(undefined)
+
+    const interpreter = new mvc.Script.Interpreter()
+    const ok = interpreter.verify(
+      input.script,
+      prevOut.script,
+      tx,
+      i,
+      VERIFY_FLAGS,
+      new mvc.crypto.BN(prevOut.satoshis)
+    )
+    expect(ok, `Input ${i} of tx ${tx.id} failed MVC VM: ${interpreter.errstr}`).to.equal(true)
+  }
+}
+
+/**
+ * In-memory mock API store so FtManager runs end-to-end with zero network calls
+ * while every transaction is verified against the real MVC script interpreter.
+ */
+class InMemoryApi {
+  txMap = new Map<string, mvc.Transaction>()
+  spentSet = new Set<string>()
+  network: API_NET
+
+  constructor(network: API_NET = API_NET.MAIN) {
+    this.network = network
+  }
+
+  addTx(tx: mvc.Transaction) {
+    this.txMap.set(tx.id, tx)
+    for (const inp of tx.inputs) {
+      const key = `${inp.prevTxId.toString('hex')}:${inp.outputIndex}`
+      this.spentSet.add(key)
+    }
+  }
+
+  async broadcast(txHex: string) {
+    const tx = new mvc.Transaction(txHex)
+    this.addTx(tx)
+    return tx.id
+  }
+
+  async getRawTxData(txid: string): Promise<string> {
+    const tx = this.txMap.get(txid)
+    if (!tx) throw new Error(`InMemoryApi: tx not found ${txid}`)
+    return tx.serialize(true)
+  }
+
+  async getUnspents(address: string) {
+    const out: any[] = []
+    for (const [txId, tx] of this.txMap.entries()) {
+      tx.outputs.forEach((o, outputIndex) => {
+        if (this.spentSet.has(`${txId}:${outputIndex}`)) return
+        if (o.script.isPublicKeyHashOut()) {
+          const addr = o.script.toAddress(this.network).toString()
+          if (addr === address) {
+            out.push({ txId, outputIndex, satoshis: o.satoshis, address })
+          }
+        }
+      })
+    }
+    return out
+  }
+
+  async getFungibleTokenUnspents(
+    codehash: string,
+    genesis: string,
+    address: string,
+    size: number = 20
+  ) {
+    const out: any[] = []
+    for (const [txId, tx] of this.txMap.entries()) {
+      tx.outputs.forEach((o, outputIndex) => {
+        if (this.spentSet.has(`${txId}:${outputIndex}`)) return
+        const buf = o.script.toBuffer()
+        const parsed = FtManager.parseTokenScript(buf, this.network)
+        if (!parsed) return
+        if (
+          parsed.codehash === codehash &&
+          parsed.genesis === genesis &&
+          parsed.tokenAddress === address
+        ) {
+          out.push({
+            txId,
+            outputIndex,
+            tokenAddress: parsed.tokenAddress,
+            tokenAmount: parsed.tokenAmount.toString(10),
+          })
+        }
+      })
+    }
+    return out.slice(0, size)
+  }
+}
+
+function makeFundingTx(address: mvc.Address, satoshis: number, nonce: number): mvc.Transaction {
+  const tx = new mvc.Transaction()
+  tx.version = 10
+  const dummyPrevId = Buffer.alloc(32, 0)
+  dummyPrevId.writeUInt32LE(nonce, 0)
+  tx.addInput(
+    new mvc.Transaction.Input({
+      prevTxId: dummyPrevId.toString('hex'),
+      outputIndex: 0,
+      script: mvc.Script.empty(),
+    }),
+    mvc.Script.buildPublicKeyHashOut(address),
+    satoshis + 1000
+  )
+  tx.addOutput(
+    new mvc.Transaction.Output({
+      script: mvc.Script.buildPublicKeyHashOut(address),
+      satoshis,
+    })
+  )
+  return tx
+}
+
+describe('MCP02 FT v3 SDK & Backward Compatibility (Real MVC VM)', () => {
+  const network = API_NET.MAIN
+  const purseKey = mvc.PrivateKey.fromRandom(network)
+  const purseWif = purseKey.toWIF()
+  const purseAddr = purseKey.toAddress(network)
+
+  const issuerKey = mvc.PrivateKey.fromRandom(network)
+  const issuerWif = issuerKey.toWIF()
+  const aliceKey = mvc.PrivateKey.fromRandom(network)
+  const aliceWif = aliceKey.toWIF()
+  const aliceAddr = aliceKey.toAddress(network)
+  const bobKey = mvc.PrivateKey.fromRandom(network)
+  const bobAddr = bobKey.toAddress(network)
+  const burnAddr = new mvc.Address(BURN_ADDRESS, network)
+
+  it('exposes exact R2-audited FT v3 codeHashes, version detection, and fixed TOKEN_UNLOCK_TYPE hashIndex mapping', () => {
+    expect(FtContractUtil.tokenCodeHashV3).to.equal('2ea7183ed798be2828f16107fb42391412bb126e')
+    expect(FtContractUtil.tokenGenesisCodeHashV3).to.equal(
+      'c56f3ab89e0af16da2e5d9622688a573129fb7e0'
+    )
+    expect(FtContractUtil.transferCheckCodeHashArrayV3.map((b) => b.value)).to.deep.equal([
+      'ffb6add42a61d3547a3865e81c292e8d8eb52411',
+      'e1ff035979d47f61d56968e54db9e5fb440d2069',
+      'b383039f733b1e2e5fd20289cd9517d64cba43b0',
+      'dfb65bec12540ad02a1b808987fbc9c7dd2acade',
+      '56522c06f3ab7654a4a7fbf60b0045f32cdd1c2a',
+    ])
+    expect(FtContractUtil.unlockContractCodeHashArrayV3.map((b) => b.value)).to.deep.equal([
+      'ee6ff71d4769682d8f75e993e0bccb67aae30097',
+      '88ba55653c7ae124d0e97d9d0bace80113aa4eed',
+      'dc4929dbf06622a39cf1df5e9673e742bfb5abe3',
+      'bf75724ee58035e6d3625db1daf0d49ac26bfd7c',
+      '533209147773bf253794b0c052fcb87cce3ad9b1',
+    ])
+
+    expect(determineCodehashVersion(FtContractUtil.tokenCodeHashV3)).to.equal(3)
+    expect(determineCodehashVersion(FtContractUtil.tokenGenesisCodeHashV3)).to.equal(3)
+    expect(determineCodehashVersion(FtContractUtil.tokenCodeHash)).to.equal(2)
+    expect(determineCodehashVersion('57344f46cc0d0c8dfea7af3300b1b3a0f4216c04')).to.equal(1)
+
+    // [B-02] Verify TOKEN_UNLOCK_TYPE enum-to-array-slot mapping (IN_3_OUT_100=4 -> idx 4, IN_20_OUT_5=5 -> idx 3)
+    expect(TokenUnlockContractCheckFactory.getHashIndex(TOKEN_UNLOCK_TYPE.IN_2_OUT_5)).to.equal(0)
+    expect(TokenUnlockContractCheckFactory.getHashIndex(TOKEN_UNLOCK_TYPE.IN_4_OUT_8)).to.equal(1)
+    expect(TokenUnlockContractCheckFactory.getHashIndex(TOKEN_UNLOCK_TYPE.IN_8_OUT_12)).to.equal(2)
+    expect(TokenUnlockContractCheckFactory.getHashIndex(TOKEN_UNLOCK_TYPE.IN_20_OUT_5)).to.equal(3)
+    expect(TokenUnlockContractCheckFactory.getHashIndex(TOKEN_UNLOCK_TYPE.IN_3_OUT_100)).to.equal(4)
+  })
+
+  it('runs full FT v3 lifecycle: genesis (default v3) -> mint #1 (17-digit supply) -> mint #2 (fixed) -> transfer -> burn (w/ & w/o opReturn) -> 9-input 20To5 burn', async () => {
+    const api = new InMemoryApi(network)
+    api.addTx(makeFundingTx(purseAddr, 50_000_000, 1))
+
+    const ftManager = new FtManager({
+      network,
+      purse: purseWif,
+      feeb: 1,
+      debug: true,
+    })
+    ;(ftManager as any)._api = api
+
+    // 1. Genesis (defaults to FT v3!)
+    const genRes = await ftManager.genesis({
+      tokenName: 'METAID',
+      tokenSymbol: 'METAID',
+      decimalNum: 8,
+      genesisWif: issuerWif,
+    })
+    expect(genRes.codehash).to.equal(FtContractUtil.tokenCodeHashV3)
+    verifyAllInputs(genRes.tx, api.txMap)
+
+    // 2. Mint #1 (auto-detects v3 without passing version; 17-digit $METAID supply)
+    const mint1Res = await ftManager.mint({
+      sensibleId: genRes.sensibleId,
+      genesisWif: issuerWif,
+      receiverAddress: aliceAddr.toString(),
+      tokenAmount: '173914872457404',
+      allowIncreaseMints: true,
+    })
+    verifyAllInputs(mint1Res.tx, api.txMap)
+
+    // 3. Mint #2 (2nd genesis hop + fixed supply termination allowIncreaseMints=false -> tests [A-05] & genesisSatoshis=0!)
+    const mint2Res = await ftManager.mint({
+      sensibleId: genRes.sensibleId,
+      genesisWif: issuerWif,
+      receiverAddress: aliceAddr.toString(),
+      tokenAmount: '500000000',
+      allowIncreaseMints: false,
+    })
+    verifyAllInputs(mint2Res.tx, api.txMap)
+
+    // 4. Transfer spending BOTH mint #1 and mint #2 UTXOs -> bob + burnAddr + alice change + opreturnData
+    const transferRes = await ftManager.transfer({
+      codehash: genRes.codehash,
+      genesis: genRes.genesis,
+      senderWif: aliceWif,
+      receivers: [
+        { address: bobAddr.toString(), amount: '100000000000000' },
+        { address: burnAddr.toString(), amount: '73914872457404' },
+      ],
+      opreturnData: 'ft-v3-transfer-memo',
+    })
+    verifyAllInputs(transferRes.routeCheckTx, api.txMap)
+    verifyAllInputs(transferRes.tx, api.txMap)
+
+    // 5. True on-chain burn of the BURN_ADDRESS UTXO WITH opreturnData (verifies 0 token outputs + otherOutputArray fix!)
+    const burnUtxos = await api.getFungibleTokenUnspents(
+      genRes.codehash,
+      genRes.genesis,
+      burnAddr.toString()
+    )
+    expect(burnUtxos.length).to.equal(1)
+    expect(burnUtxos[0].tokenAmount).to.equal('73914872457404')
+
+    const burnRes = await ftManager.burn({
+      codehash: genRes.codehash,
+      genesis: genRes.genesis,
+      ftUtxos: burnUtxos,
+      opreturnData: ['bridge-burn', 'order-001'],
+    })
+    verifyAllInputs(burnRes.routeCheckTx, api.txMap)
+    verifyAllInputs(burnRes.tx, api.txMap)
+    // Confirm ZERO FT outputs remain in the burn transaction
+    const ftOutsInBurn = burnRes.tx.outputs.filter((o) =>
+      Boolean(FtManager.parseTokenScript(o.script.toBuffer(), network))
+    )
+    expect(ftOutsInBurn.length).to.equal(0)
+
+    // 6. Test [B-02]: Create 9 BURN_ADDRESS UTXOs so burn() selects TOKEN_UNLOCK_TYPE.IN_20_OUT_5 (enum=5, hashIndex=3!)
+    const nineReceivers = Array.from({ length: 9 }, () => ({
+      address: burnAddr.toString(),
+      amount: '10000000',
+    }))
+    const splitRes = await ftManager.transfer({
+      codehash: genRes.codehash,
+      genesis: genRes.genesis,
+      senderWif: aliceWif,
+      receivers: nineReceivers,
+    })
+    verifyAllInputs(splitRes.routeCheckTx, api.txMap)
+    verifyAllInputs(splitRes.tx, api.txMap)
+
+    const nineBurnUtxos = await api.getFungibleTokenUnspents(
+      genRes.codehash,
+      genRes.genesis,
+      burnAddr.toString(),
+      20
+    )
+    expect(nineBurnUtxos.length).to.equal(9)
+
+    const burn9Res = await ftManager.burn({
+      codehash: genRes.codehash,
+      genesis: genRes.genesis,
+      ftUtxos: nineBurnUtxos,
+    })
+    verifyAllInputs(burn9Res.routeCheckTx, api.txMap)
+    verifyAllInputs(burn9Res.tx, api.txMap)
+    const remainingBurnUtxos = await api.getFungibleTokenUnspents(
+      genRes.codehash,
+      genRes.genesis,
+      burnAddr.toString(),
+      20
+    )
+    expect(remainingBurnUtxos.length).to.equal(0)
+
+    // 7. Wallet flows on FT v3: getTransferEstimateFee, getMergeEstimateFee, merge(), totalMerge()
+    const splitBobRes = await ftManager.transfer({
+      codehash: genRes.codehash,
+      genesis: genRes.genesis,
+      senderWif: aliceWif,
+      receivers: [
+        { address: bobAddr.toString(), amount: '1000000' },
+        { address: bobAddr.toString(), amount: '2000000' },
+        { address: bobAddr.toString(), amount: '3000000' },
+      ],
+    })
+    verifyAllInputs(splitBobRes.routeCheckTx, api.txMap)
+    verifyAllInputs(splitBobRes.tx, api.txMap)
+
+    const bobUtxosBefore = await api.getFungibleTokenUnspents(
+      genRes.codehash,
+      genRes.genesis,
+      bobAddr.toString(),
+      20
+    )
+    expect(bobUtxosBefore.length).to.equal(4) // 1 from step 4 + 3 from step 7
+
+    const estTransferFee = await ftManager.getTransferEstimateFee({
+      codehash: genRes.codehash,
+      genesis: genRes.genesis,
+      senderWif: bobKey.toWIF(),
+      receivers: [{ address: aliceAddr.toString(), amount: '500000' }],
+    })
+    expect(estTransferFee).to.be.greaterThan(0)
+
+    const estMergeFee = await ftManager.getMergeEstimateFee({
+      codehash: genRes.codehash,
+      genesis: genRes.genesis,
+      ownerWif: bobKey.toWIF(),
+    })
+    expect(estMergeFee).to.be.greaterThan(0)
+
+    const mergeRes = await ftManager.merge({
+      codehash: genRes.codehash,
+      genesis: genRes.genesis,
+      ownerWif: bobKey.toWIF(),
+    })
+    verifyAllInputs(mergeRes.routeCheckTx, api.txMap)
+    verifyAllInputs(mergeRes.tx, api.txMap)
+
+    const bobUtxosAfter = await api.getFungibleTokenUnspents(
+      genRes.codehash,
+      genRes.genesis,
+      bobAddr.toString(),
+      20
+    )
+    expect(bobUtxosAfter.length).to.equal(1)
+    expect(bobUtxosAfter[0].tokenAmount).to.equal('100000006000000')
+  })
+
+  it('preserves 100% backward compatibility for legacy FT v2 genesis -> mint -> transfer -> burn', async () => {
+    const api = new InMemoryApi(network)
+    api.addTx(makeFundingTx(purseAddr, 50_000_000, 2))
+
+    const ftManager = new FtManager({
+      network,
+      purse: purseWif,
+      feeb: 1,
+      debug: true,
+    })
+    ;(ftManager as any)._api = api
+
+    const genRes = await ftManager.genesis({
+      version: 2,
+      tokenName: 'LEGACY_V2',
+      tokenSymbol: 'LV2',
+      decimalNum: 8,
+      genesisWif: issuerWif,
+    })
+    expect(genRes.codehash).to.equal(FtContractUtil.tokenCodeHash)
+    verifyAllInputs(genRes.tx, api.txMap)
+
+    // Auto-detects v2 on mint()
+    const mintRes = await ftManager.mint({
+      sensibleId: genRes.sensibleId,
+      genesisWif: issuerWif,
+      receiverAddress: aliceAddr.toString(),
+      tokenAmount: '1000000000',
+      allowIncreaseMints: false,
+    })
+    verifyAllInputs(mintRes.tx, api.txMap)
+
+    const transferRes = await ftManager.transfer({
+      codehash: genRes.codehash,
+      genesis: genRes.genesis,
+      senderWif: aliceWif,
+      receivers: [{ address: burnAddr.toString(), amount: '400000000' }],
+    })
+    verifyAllInputs(transferRes.routeCheckTx, api.txMap)
+    verifyAllInputs(transferRes.tx, api.txMap)
+
+    const burnUtxos = await api.getFungibleTokenUnspents(
+      genRes.codehash,
+      genRes.genesis,
+      burnAddr.toString()
+    )
+    expect(burnUtxos.length).to.equal(1)
+
+    const burnRes = await ftManager.burn({
+      codehash: genRes.codehash,
+      genesis: genRes.genesis,
+      ftUtxos: burnUtxos,
+    })
+    verifyAllInputs(burnRes.routeCheckTx, api.txMap)
+    verifyAllInputs(burnRes.tx, api.txMap)
+  })
+})

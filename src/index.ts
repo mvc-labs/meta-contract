@@ -1,5 +1,5 @@
 import { NftManager } from './mcp01'
-import { FtManager } from './mcp02'
+import { FtManager, ContractUtil as FtContractUtil, determineCodehashVersion } from './mcp02'
 
 import * as mvc from './mvc'
 export const BN = mvc.crypto.BN
@@ -14,4 +14,4 @@ export { Wallet } from './wallet'
 // 兼容
 const SensibleNFT = NftManager
 const SensibleFT = FtManager
-export { SensibleNFT, SensibleFT, NftManager, FtManager }
+export { SensibleNFT, SensibleFT, NftManager, FtManager, FtContractUtil, determineCodehashVersion }

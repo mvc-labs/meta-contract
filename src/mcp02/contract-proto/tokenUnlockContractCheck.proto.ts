@@ -27,6 +27,16 @@ export function newDataPart(dataPart: FormatedDataPart): Buffer {
     ])
   })
 
+  let receiverTokenAmountArrayBuf = Buffer.alloc(0)
+  if (dataPart.receiverTokenAmountArray && dataPart.receiverTokenAmountArray.length > 0) {
+    dataPart.receiverTokenAmountArray.forEach((tokenAmount) => {
+      receiverTokenAmountArrayBuf = Buffer.concat([
+        receiverTokenAmountArrayBuf,
+        tokenAmount.toBuffer({ endian: 'little', size: 8 }),
+      ])
+    })
+  }
+
   let receiverArrayBuf = Buffer.alloc(0)
   dataPart.receiverArray.map((address) => {
     receiverArrayBuf = Buffer.concat([receiverArrayBuf, address.hashBuffer])
@@ -39,6 +49,7 @@ export function newDataPart(dataPart: FormatedDataPart): Buffer {
   const buf = Buffer.concat([
     inputTokenIndexArrayBuf,
     nSenderBuf,
+    receiverTokenAmountArrayBuf,
     receiverArrayBuf,
     nReceiversBuf,
     tokenCodeHashBuf,

@@ -68,22 +68,35 @@ function checkParamGenesis(genesis) {
   $.checkArgument(genesis.length == 40, `Invalid Argument: genesis.length must be 40`)
 }
 
+export { ContractUtil }
+
 function checkParamCodehash(codehash) {
   $.checkArgument(_.isString(codehash), 'Invalid Argument: codehash should be a string')
   $.checkArgument(codehash.length == 40, `Invalid Argument: codehash.length must be 40`)
   $.checkArgument(
-    codehash == ContractUtil.tokenCodeHash ||
+    codehash == ContractUtil.tokenCodeHashV3 ||
+      codehash == ContractUtil.tokenGenesisCodeHashV3 ||
+      codehash == ContractUtil.tokenCodeHash ||
       codehash == ContractUtil.tokenGenesisCodeHash ||
       codehash === '57344f46cc0d0c8dfea7af3300b1b3a0f4216c04' ||
       codehash === 'a2421f1e90c6048c36745edd44fad682e8644693' ||
       codehash === 'e205939ad9956673ce7da9fbd40514b30f66dc35' ||
       codehash === 'c9cc7bbd1010b44873959a8b1a2bcedeb62302b7',
-    `a valid codehash should be ${ContractUtil.tokenCodeHash}, but the provided is ${codehash} `
+    `a valid codehash should be ${ContractUtil.tokenCodeHashV3} (v3) or ${ContractUtil.tokenCodeHash} (v2), but the provided is ${codehash} `
   )
 }
 
-function determineCodehashVersion(codehash: string) {
-  if (codehash == ContractUtil.tokenCodeHash) {
+export function determineCodehashVersion(codehash: string) {
+  if (
+    codehash == ContractUtil.tokenCodeHashV3 ||
+    codehash == ContractUtil.tokenGenesisCodeHashV3
+  ) {
+    return 3
+  }
+  if (
+    codehash == ContractUtil.tokenCodeHash ||
+    codehash == ContractUtil.tokenGenesisCodeHash
+  ) {
     return 2
   }
 
@@ -221,6 +234,8 @@ export class FtManager {
   private dustCalculator?: DustCalculator
   transferCheckCodeHashArray: Bytes[]
   unlockContractCodeHashArray: Bytes[]
+  transferCheckCodeHashArrayV3: Bytes[]
+  unlockContractCodeHashArrayV3: Bytes[]
   private debug: boolean
 
   get api() {
@@ -260,11 +275,26 @@ export class FtManager {
     this.dustCalculator = new DustCalculator(dustLimitFactor, dustAmount)
     this.transferCheckCodeHashArray = ContractUtil.transferCheckCodeHashArray
     this.unlockContractCodeHashArray = ContractUtil.unlockContractCodeHashArray
+    this.transferCheckCodeHashArrayV3 = ContractUtil.transferCheckCodeHashArrayV3
+    this.unlockContractCodeHashArrayV3 = ContractUtil.unlockContractCodeHashArrayV3
 
     // 初始化费率
     this.feeb = feeb
 
     this.debug = debug
+  }
+
+  private getCodeHashArrays(version: number) {
+    if (version === 3) {
+      return {
+        transferCheckCodeHashArray: this.transferCheckCodeHashArrayV3,
+        unlockContractCodeHashArray: this.unlockContractCodeHashArrayV3,
+      }
+    }
+    return {
+      transferCheckCodeHashArray: this.transferCheckCodeHashArray,
+      unlockContractCodeHashArray: this.unlockContractCodeHashArray,
+    }
   }
 
   /**
@@ -280,7 +310,7 @@ export class FtManager {
    * @returns
    */
   public async genesis({
-    version = 2,
+    version = 3,
     tokenName,
     tokenSymbol,
     decimalNum,
@@ -317,8 +347,8 @@ export class FtManager {
     )
 
     $.checkArgument(
-      _.isNumber(version) && version >= 1 && version <= 2,
-      'version should be a number and must be between 1 and 2'
+      _.isNumber(version) && version >= 1 && version <= 3,
+      'version should be a number and must be between 1 and 3'
     )
 
     const utxoInfo = await prepareUtxos(this.purse, this.api, this.network, utxosInput)
@@ -333,6 +363,7 @@ export class FtManager {
       : this.purse.address
 
     let { txComposer } = await this._genesis({
+      version,
       tokenName,
       tokenSymbol,
       decimalNum,
@@ -348,12 +379,14 @@ export class FtManager {
       await this.api.broadcast(txHex)
     }
 
+    const { transferCheckCodeHashArray, unlockContractCodeHashArray } =
+      this.getCodeHashArrays(version)
     let { codehash, genesis, sensibleId } = getGenesisIdentifiers({
       version,
       genesisTx: txComposer.getTx(),
-      purse: { address: tokenAddress, privateKey: this.purse.privateKey },
-      transferCheckCodeHashArray: this.transferCheckCodeHashArray,
-      unlockContractCodeHashArray: this.unlockContractCodeHashArray,
+      purse: { address: tokenAddress, privateKey: this.purse?.privateKey },
+      transferCheckCodeHashArray,
+      unlockContractCodeHashArray,
       type: 'ft',
     })
 
@@ -384,7 +417,7 @@ export class FtManager {
   }
 
   public async mint({
-    version = 2,
+    version,
     sensibleId,
     genesisWif,
     receiverAddress,
@@ -410,6 +443,12 @@ export class FtManager {
     $.checkArgument(genesisWif, 'genesisWif is required')
     $.checkArgument(receiverAddress, 'receiverAddress is required')
     $.checkArgument(tokenAmount, 'tokenAmount is required')
+    if (version !== undefined) {
+      $.checkArgument(
+        _.isNumber(version) && version >= 1 && version <= 3,
+        'version should be a number and must be between 1 and 3'
+      )
+    }
 
     const utxoInfo = await this._pretreatUtxos(utxos)
     if (changeAddress) {
@@ -457,7 +496,7 @@ export class FtManager {
     genesisPrivateKey,
     genesisPublicKey,
   }: {
-    version: number
+    version?: number
     sensibleId: string
     receiverAddress: mvc.Address
     tokenAmount: BN
@@ -471,10 +510,12 @@ export class FtManager {
     genesisPublicKey: mvc.PublicKey
   }) {
     const genesisAddress = genesisPrivateKey.toAddress(this.network).toString()
-    let { genesisContract, genesisTxId, genesisOutputIndex, genesisUtxo } = await this._prepareMintUtxo({
-      sensibleId,
-      genesisAddress,
-    })
+    let { genesisContract, genesisTxId, genesisOutputIndex, genesisUtxo, resolvedVersion } =
+      await this._prepareMintUtxo({
+        version,
+        sensibleId,
+        genesisAddress,
+      })
 
     let balance = utxos.reduce((pre, cur) => pre + cur.satoshis, 0)
     let estimateSatoshis = await this._calMintEstimateFee({
@@ -482,6 +523,7 @@ export class FtManager {
       opreturnData,
       allowIncreaseMints,
       utxoMaxCount: utxos.length,
+      version: resolvedVersion,
     })
     if (balance < estimateSatoshis) {
       throw new CodeError(
@@ -498,10 +540,12 @@ export class FtManager {
       },
     })
 
+    const { transferCheckCodeHashArray, unlockContractCodeHashArray } =
+      this.getCodeHashArrays(resolvedVersion)
     let tokenContract = TokenFactory.createContract(
-      this.transferCheckCodeHashArray,
-      this.unlockContractCodeHashArray,
-      version
+      transferCheckCodeHashArray,
+      unlockContractCodeHashArray,
+      resolvedVersion
     )
     tokenContract.setFormatedDataPart(
       Object.assign({}, newGenesisContract.getFormatedDataPart(), {
@@ -632,21 +676,45 @@ export class FtManager {
   }
 
   private async _prepareMintUtxo({
+    version,
     sensibleId,
     genesisAddress,
   }: {
+    version?: number
     sensibleId: string
     genesisAddress: string
   }) {
-    let genesisContract = TokenGenesisFactory.createContract()
-
-    //Looking for UTXO for issue
+    //Looking for UTXO for issue and auto-detect v2 vs v3 from first genesis output codeHash
     let { genesisTxId, genesisOutputIndex } = parseSensibleID(sensibleId)
+    let firstGenesisTxHex = await this.api.getRawTxData(genesisTxId)
+    let firstGenesisTx = new mvc.Transaction(firstGenesisTxHex)
+    let firstGenesisScriptBuf = firstGenesisTx.outputs[genesisOutputIndex].script.toBuffer()
+    let firstGenesisCodeHash = ftProto.getQueryCodehash(firstGenesisScriptBuf)
+    let isV3Genesis = firstGenesisCodeHash === ContractUtil.tokenGenesisCodeHashV3
+
+    let resolvedVersion = version
+    if (resolvedVersion === undefined) {
+      resolvedVersion = isV3Genesis ? 3 : 2
+    } else if (isV3Genesis && resolvedVersion !== 3) {
+      throw new CodeError(
+        ErrCode.EC_INVALID_ARGUMENT,
+        `Genesis UTXO is FT v3 (${firstGenesisCodeHash}), but version ${resolvedVersion} was requested`
+      )
+    } else if (!isV3Genesis && resolvedVersion === 3) {
+      throw new CodeError(
+        ErrCode.EC_INVALID_ARGUMENT,
+        `Genesis UTXO is legacy (${firstGenesisCodeHash}), cannot mint with version 3`
+      )
+    }
+
+    let genesisContract = TokenGenesisFactory.createContract(resolvedVersion)
+
     let genesisUtxo = await this._getMintUtxo(
       genesisContract.getCodeHash(),
       genesisTxId,
       genesisOutputIndex,
-      genesisAddress
+      genesisAddress,
+      firstGenesisTx
     )
     if (!genesisUtxo) {
       throw new CodeError(ErrCode.EC_FIXED_TOKEN_SUPPLY, 'token supply is fixed')
@@ -677,6 +745,7 @@ export class FtManager {
       genesisTxId,
       genesisOutputIndex,
       genesisUtxo,
+      resolvedVersion,
     }
   }
 
@@ -684,11 +753,15 @@ export class FtManager {
     codehash: string,
     genesisTxId: string,
     genesisOutputIndex: number,
-    genesisAddress: string
+    genesisAddress: string,
+    prefetchedFirstGenesisTx?: mvc.Transaction
   ): Promise<FtUtxo> {
     let unspent: FungibleTokenUnspent
-    let firstGenesisTxHex = await this.api.getRawTxData(genesisTxId)
-    let firstGenesisTx = new mvc.Transaction(firstGenesisTxHex)
+    let firstGenesisTx = prefetchedFirstGenesisTx
+    if (!firstGenesisTx) {
+      let firstGenesisTxHex = await this.api.getRawTxData(genesisTxId)
+      firstGenesisTx = new mvc.Transaction(firstGenesisTxHex)
+    }
 
     let scriptBuffer = firstGenesisTx.outputs[genesisOutputIndex].script.toBuffer()
     let originGenesis = ftProto.getQueryGenesis(scriptBuffer)
@@ -724,11 +797,13 @@ export class FtManager {
     opreturnData,
     allowIncreaseMints = true,
     utxoMaxCount = 10,
+    version = 2,
   }: {
     genesisUtxoSatoshis: number
     opreturnData?: any
     allowIncreaseMints: boolean
     utxoMaxCount?: number
+    version?: number
   }) {
     let p2pkhInputNum = utxoMaxCount
 
@@ -739,10 +814,10 @@ export class FtManager {
     }
 
     if (allowIncreaseMints) {
-      stx.addOutput(TokenGenesisFactory.getLockingScriptSize())
+      stx.addOutput(TokenGenesisFactory.getLockingScriptSize(version))
     }
 
-    stx.addOutput(TokenFactory.getLockingScriptSize())
+    stx.addOutput(TokenFactory.getLockingScriptSize(version))
     if (opreturnData) {
       stx.addOpReturnOutput(mvc.Script.buildSafeDataOut(opreturnData).toBuffer().length)
     }
@@ -884,12 +959,14 @@ export class FtManager {
   public async getGenesisEstimateFee({
     opreturnData,
     utxoMaxCount = 10,
+    version = 3,
   }: {
     opreturnData?: any
     utxoMaxCount?: number
+    version?: number
   }) {
     const p2pkhInputNum = utxoMaxCount
-    const sizeOfTokenGenesis = TokenGenesisFactory.getLockingScriptSize()
+    const sizeOfTokenGenesis = TokenGenesisFactory.getLockingScriptSize(version)
     let stx = new SizeTransaction(this.feeb, this.dustCalculator)
     for (let i = 0; i < p2pkhInputNum; i++) {
       stx.addP2PKHInput()
@@ -903,6 +980,7 @@ export class FtManager {
   }
 
   private async _genesis({
+    version = 3,
     tokenName,
     tokenSymbol,
     decimalNum,
@@ -912,6 +990,7 @@ export class FtManager {
     tokenAddress,
     opreturnData,
   }: {
+    version?: number
     tokenName: string
     tokenSymbol: string
     decimalNum: number
@@ -922,7 +1001,7 @@ export class FtManager {
     opreturnData?: any
   }) {
     //create genesis contract
-    let genesisContract = TokenGenesisFactory.createContract()
+    let genesisContract = TokenGenesisFactory.createContract(version)
 
     genesisContract.setFormatedDataPart({
       tokenName,
@@ -933,6 +1012,7 @@ export class FtManager {
     let estimateSatoshis = await this.getGenesisEstimateFee({
       opreturnData,
       utxoMaxCount: utxos.length,
+      version,
     })
     const balance = utxos.reduce((pre, cur) => pre + cur.satoshis, 0)
 
@@ -1571,6 +1651,7 @@ export class FtManager {
       tokenOutputArray,
       tokenTransferType,
       opreturnData,
+      version,
     })
 
     // if fee is not enough, throw error
@@ -1588,7 +1669,10 @@ export class FtManager {
     const tokenLockingScript = ftUtxoTx.outputs[defaultFtUtxo.outputIndex].script
 
     //create transferCheck contract
-    let tokenTransferCheckContract = TokenTransferCheckFactory.createContract(tokenTransferType)
+    let tokenTransferCheckContract = TokenTransferCheckFactory.createContract(
+      tokenTransferType,
+      version
+    )
 
     tokenTransferCheckContract.setFormatedDataPart({
       nSenders: tokenInputArray.length,
@@ -1767,9 +1851,11 @@ export class FtManager {
         let dataPartObj = ftProto.parseDataPart(ftUtxo.lockingScript.toBuffer())
         const dataPart = ftProto.newDataPart(dataPartObj)
 
+        const { transferCheckCodeHashArray, unlockContractCodeHashArray } =
+          this.getCodeHashArrays(version)
         const tokenContract = TokenFactory.createContract(
-          this.transferCheckCodeHashArray,
-          this.unlockContractCodeHashArray,
+          transferCheckCodeHashArray,
+          unlockContractCodeHashArray,
           version
         )
         const amountCheckTx = transferCheckTxComposer.getTx()
@@ -1844,10 +1930,7 @@ export class FtManager {
           // contractTxOutputProof,
           contractInputIndex: 0,
           contractTxOutputProof,
-
-          // checkInputIndex: transferCheckInputIndex,
-          // checkScriptTx: new Bytes(transferCheckTx.serialize(true)),
-          // nReceivers: tokenOutputLen,
+          contractScript: new Bytes(''),
 
           operation: ftProto.OP_TRANSFER,
         })
@@ -1998,6 +2081,7 @@ export class FtManager {
       tokenInputArray,
       opreturnData,
       tokenUnlockType,
+      version,
     })
 
     // if fee is not enough, throw error
@@ -2014,8 +2098,11 @@ export class FtManager {
     const ftUtxoTx = new mvc.Transaction(defaultFtUtxo.satotxInfo.txHex)
     const tokenLockingScript = ftUtxoTx.outputs[defaultFtUtxo.outputIndex].script
 
-    //create transferCheck contract
-    let tokenUnlockCheckContract = TokenUnlockContractCheckFactory.createContract(tokenUnlockType)
+    //create unlockContractCheck contract
+    let tokenUnlockCheckContract = TokenUnlockContractCheckFactory.createContract(
+      tokenUnlockType,
+      version
+    )
     const inputTokenIndexArray: number[] = []
     for (let i = 0; i < tokenInputArray.length; i++) {
       inputTokenIndexArray.push(i)
@@ -2159,9 +2246,11 @@ export class FtManager {
 
         let dataPartObj = ftProto.parseDataPart(ftUtxo.lockingScript.toBuffer())
         const dataPart = ftProto.newDataPart(dataPartObj)
+        const { transferCheckCodeHashArray, unlockContractCodeHashArray } =
+          this.getCodeHashArrays(version)
         const tokenContract = TokenFactory.createContract(
-          this.transferCheckCodeHashArray,
-          this.unlockContractCodeHashArray,
+          transferCheckCodeHashArray,
+          unlockContractCodeHashArray,
           version
         )
         tokenContract.setDataPart(toHex(dataPart))
@@ -2208,7 +2297,7 @@ export class FtManager {
           prevouts: new Bytes(prevouts.toHex()),
 
           tokenInputIndex: inputIndex,
-          amountCheckHashIndex: tokenUnlockType - 1,
+          amountCheckHashIndex: TokenUnlockContractCheckFactory.getHashIndex(tokenUnlockType),
           amountCheckInputIndex: txComposer.getTx().inputs.length - 1,
           amountCheckTxOutputProofInfo,
           amountCheckScript: new Bytes(amountCheckScriptBuf.toString('hex')),
@@ -2225,6 +2314,7 @@ export class FtManager {
 
           contractInputIndex: unlockCheckInputIndex,
           contractTxOutputProof: new TxOutputProof(contractTxOutputProof),
+          contractScript: new Bytes(''),
 
           operation: ftProto.OP_UNLOCK_FROM_CONTRACT,
         })
@@ -2241,23 +2331,21 @@ export class FtManager {
         }
       })
 
-      // since the token is burned, the token output satoshi is 0
+      // since the token is burned, there are 0 token outputs; all outputs are serialized into otherOutputArray
       const tokenOutputSatoshis = 0
       const tokenOutputIndexArray = Buffer.alloc(0)
-      const changeOutput = txComposer.getTx().outputs[changeOutputIndex]
-
-      // prepare change output array for the unlock check utxo
-      const otherOutputBuff = Buffer.concat([
-        getUInt64Buf(changeOutput.satoshis),
-        writeVarint(changeOutput.script.toBuffer()),
-      ])
-      // write size and output data
       let otherOutputArray = Buffer.alloc(0)
-      otherOutputArray = Buffer.concat([
-        otherOutputArray,
-        getUInt32Buf(otherOutputBuff.length),
-        otherOutputBuff,
-      ])
+      for (const out of txComposer.getTx().outputs) {
+        const outBuf = Buffer.concat([
+          getUInt64Buf(out.satoshis),
+          writeVarint(out.script.toBuffer()),
+        ])
+        otherOutputArray = Buffer.concat([
+          otherOutputArray,
+          getUInt32Buf(outBuf.length),
+          outBuf,
+        ])
+      }
       let sub: any = unlockCheckUtxo.lockingScript
       sub = sub.subScript(0)
       const txPreimage = new SigHashPreimage(
@@ -2326,17 +2414,25 @@ export class FtManager {
     tokenOutputArray,
     tokenTransferType,
     opreturnData,
+    version = 2,
   }: {
     p2pkhInputNum: number
     tokenInputArray: FtUtxo[]
     tokenOutputArray: { address: mvc.Address; tokenAmount: BN }[]
     tokenTransferType: TOKEN_TRANSFER_TYPE
     opreturnData: any
+    version?: number
   }) {
     let inputTokenNum = tokenInputArray.length
     let outputTokenNum = tokenOutputArray.length
-    let dummyTransferCheckContract = TokenTransferCheckFactory.getDummyInstance(tokenTransferType)
-    let routeCheckLockingSize = TokenTransferCheckFactory.getLockingScriptSize(tokenTransferType)
+    let dummyTransferCheckContract = TokenTransferCheckFactory.getDummyInstance(
+      tokenTransferType,
+      version
+    )
+    let routeCheckLockingSize = TokenTransferCheckFactory.getLockingScriptSize(
+      tokenTransferType,
+      version
+    )
     let routeCheckUnlockingSize = TokenTransferCheckFactory.calUnlockingScriptSize(
       tokenTransferType,
       p2pkhInputNum,
@@ -2351,7 +2447,7 @@ export class FtManager {
       outputTokenNum
     )
 
-    let tokenLockingSize = TokenFactory.getLockingScriptSize()
+    let tokenLockingSize = TokenFactory.getLockingScriptSize(version)
 
     let stx1 = new SizeTransaction(this.feeb, this.dustCalculator)
     for (let i = 0; i < p2pkhInputNum; i++) {
@@ -2393,15 +2489,23 @@ export class FtManager {
     tokenInputArray,
     opreturnData,
     tokenUnlockType,
+    version = 2,
   }: {
     p2pkhInputNum: number
     tokenInputArray: FtUtxo[]
     opreturnData: any
     tokenUnlockType: TOKEN_UNLOCK_TYPE
+    version?: number
   }) {
     let inputTokenNum = tokenInputArray.length
-    let dummyTransferCheckContract = TokenUnlockContractCheckFactory.getDummyInstance(tokenUnlockType)
-    let routeCheckLockingSize = TokenUnlockContractCheckFactory.getLockingScriptSize(tokenUnlockType)
+    let dummyTransferCheckContract = TokenUnlockContractCheckFactory.getDummyInstance(
+      tokenUnlockType,
+      version
+    )
+    let routeCheckLockingSize = TokenUnlockContractCheckFactory.getLockingScriptSize(
+      tokenUnlockType,
+      version
+    )
     let routeCheckUnlockingSize = TokenUnlockContractCheckFactory.calUnlockingScriptSize(
       tokenUnlockType,
       p2pkhInputNum,
@@ -2620,6 +2724,7 @@ export class FtManager {
       tokenOutputArray,
       tokenTransferType,
       opreturnData,
+      version: determineCodehashVersion(codehash),
     })
 
     return estimateSatoshis

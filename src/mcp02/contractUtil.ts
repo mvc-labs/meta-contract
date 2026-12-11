@@ -1,5 +1,4 @@
-import { Bytes, toHex } from 'mvc-scrypt'
-import * as mvc from '../mvc'
+import { Bytes } from 'mvc-scrypt'
 import { TokenFactory } from './contract-factory/token'
 import { TokenGenesisFactory } from './contract-factory/tokenGenesis'
 import {
@@ -10,26 +9,25 @@ import {
   TokenUnlockContractCheckFactory,
   TOKEN_UNLOCK_TYPE,
 } from './contract-factory/tokenUnlockContractCheck'
-// import BN = require('../bn.js')
 
-function getTokenTransferCheckCodeHashArray(): string[] {
+function getTokenTransferCheckCodeHashArray(version: number = 2): string[] {
   let contractArray = [
-    TokenTransferCheckFactory.createContract(TOKEN_TRANSFER_TYPE.IN_3_OUT_3),
-    TokenTransferCheckFactory.createContract(TOKEN_TRANSFER_TYPE.IN_6_OUT_6),
-    TokenTransferCheckFactory.createContract(TOKEN_TRANSFER_TYPE.IN_10_OUT_10),
-    TokenTransferCheckFactory.createContract(TOKEN_TRANSFER_TYPE.IN_20_OUT_3),
-    TokenTransferCheckFactory.createContract(TOKEN_TRANSFER_TYPE.IN_3_OUT_100),
+    TokenTransferCheckFactory.createContract(TOKEN_TRANSFER_TYPE.IN_3_OUT_3, version),
+    TokenTransferCheckFactory.createContract(TOKEN_TRANSFER_TYPE.IN_6_OUT_6, version),
+    TokenTransferCheckFactory.createContract(TOKEN_TRANSFER_TYPE.IN_10_OUT_10, version),
+    TokenTransferCheckFactory.createContract(TOKEN_TRANSFER_TYPE.IN_20_OUT_3, version),
+    TokenTransferCheckFactory.createContract(TOKEN_TRANSFER_TYPE.IN_3_OUT_100, version),
   ]
   return contractArray.map((v) => v.getCodeHash())
 }
 
-function getTokenUnlockContractCheckCodeHashArray(): string[] {
+function getTokenUnlockContractCheckCodeHashArray(version: number = 2): string[] {
   let contractArray = [
-    TokenUnlockContractCheckFactory.createContract(TOKEN_UNLOCK_TYPE.IN_2_OUT_5),
-    TokenUnlockContractCheckFactory.createContract(TOKEN_UNLOCK_TYPE.IN_4_OUT_8),
-    TokenUnlockContractCheckFactory.createContract(TOKEN_UNLOCK_TYPE.IN_8_OUT_12),
-    TokenUnlockContractCheckFactory.createContract(TOKEN_UNLOCK_TYPE.IN_20_OUT_5),
-    TokenUnlockContractCheckFactory.createContract(TOKEN_UNLOCK_TYPE.IN_3_OUT_100),
+    TokenUnlockContractCheckFactory.createContract(TOKEN_UNLOCK_TYPE.IN_2_OUT_5, version),
+    TokenUnlockContractCheckFactory.createContract(TOKEN_UNLOCK_TYPE.IN_4_OUT_8, version),
+    TokenUnlockContractCheckFactory.createContract(TOKEN_UNLOCK_TYPE.IN_8_OUT_12, version),
+    TokenUnlockContractCheckFactory.createContract(TOKEN_UNLOCK_TYPE.IN_20_OUT_5, version),
+    TokenUnlockContractCheckFactory.createContract(TOKEN_UNLOCK_TYPE.IN_3_OUT_100, version),
   ]
   return contractArray.map((v) => v.getCodeHash())
 }
@@ -41,11 +39,26 @@ type ContractConfig = {
   tokenSize: number
   tokenTransferCheckSizes: number[]
 }
+
 export class ContractUtil {
   static transferCheckCodeHashArray: Bytes[]
   static unlockContractCodeHashArray: Bytes[]
   static tokenCodeHash: string
   static tokenGenesisCodeHash: string
+
+  static transferCheckCodeHashArrayV3: Bytes[]
+  static unlockContractCodeHashArrayV3: Bytes[]
+  static tokenCodeHashV3: string
+  static tokenGenesisCodeHashV3: string
+
+  public static getTransferCheckCodeHashArray(version: number = 2): Bytes[] {
+    return version === 3 ? this.transferCheckCodeHashArrayV3 : this.transferCheckCodeHashArray
+  }
+
+  public static getUnlockContractCodeHashArray(version: number = 2): Bytes[] {
+    return version === 3 ? this.unlockContractCodeHashArrayV3 : this.unlockContractCodeHashArray
+  }
+
   public static init(config?: ContractConfig) {
     if (config) {
       this.transferCheckCodeHashArray = config.transferCheckCodeHashArray.map((v) => new Bytes(v))
@@ -56,26 +69,51 @@ export class ContractUtil {
         v.lockingScriptSize = config.tokenTransferCheckSizes[idx]
       })
     } else {
-      this.transferCheckCodeHashArray = getTokenTransferCheckCodeHashArray().map(
+      this.transferCheckCodeHashArray = getTokenTransferCheckCodeHashArray(2).map(
         (v) => new Bytes(v)
       )
-      this.unlockContractCodeHashArray = getTokenUnlockContractCheckCodeHashArray().map(
+      this.unlockContractCodeHashArray = getTokenUnlockContractCheckCodeHashArray(2).map(
         (v) => new Bytes(v)
       )
-      TokenGenesisFactory.lockingScriptSize = TokenGenesisFactory.calLockingScriptSize()
-      TokenFactory.lockingScriptSize = TokenFactory.calLockingScriptSize()
-      TokenTransferCheckFactory.tokenTransferTypeInfos.forEach((v, idx) => {
-        v.lockingScriptSize = TokenTransferCheckFactory.calLockingScriptSize(v.type)
+      TokenGenesisFactory.lockingScriptSize = TokenGenesisFactory.calLockingScriptSize(2)
+      TokenFactory.lockingScriptSize = TokenFactory.calLockingScriptSize(2)
+      TokenTransferCheckFactory.tokenTransferTypeInfos.forEach((v) => {
+        v.lockingScriptSize = TokenTransferCheckFactory.calLockingScriptSize(v.type, 2)
       })
     }
 
-    let tokenContract = TokenFactory.getDummyInstance()
+    TokenUnlockContractCheckFactory.tokenUnlockTypeInfos.forEach((v) => {
+      v.lockingScriptSize = TokenUnlockContractCheckFactory.calLockingScriptSize(v.type, 2)
+    })
+
+    // Initialize MCP02 FT v3 artifacts
+    this.transferCheckCodeHashArrayV3 = getTokenTransferCheckCodeHashArray(3).map(
+      (v) => new Bytes(v)
+    )
+    this.unlockContractCodeHashArrayV3 = getTokenUnlockContractCheckCodeHashArray(3).map(
+      (v) => new Bytes(v)
+    )
+    TokenGenesisFactory.lockingScriptSizeV3 = TokenGenesisFactory.calLockingScriptSize(3)
+    TokenFactory.lockingScriptSizeV3 = TokenFactory.calLockingScriptSize(3)
+    TokenTransferCheckFactory.tokenTransferTypeInfos.forEach((v) => {
+      v.lockingScriptSizeV3 = TokenTransferCheckFactory.calLockingScriptSize(v.type, 3)
+    })
+    TokenUnlockContractCheckFactory.tokenUnlockTypeInfos.forEach((v) => {
+      v.lockingScriptSizeV3 = TokenUnlockContractCheckFactory.calLockingScriptSize(v.type, 3)
+    })
+
+    let tokenContract = TokenFactory.getDummyInstance(2)
     tokenContract.setDataPart('')
-    let scriptBuf = tokenContract.lockingScript.toBuffer()
-    let genesisContract = TokenGenesisFactory.getDummyInstance()
+    let genesisContract = TokenGenesisFactory.getDummyInstance(2)
     genesisContract.setDataPart('')
     this.tokenGenesisCodeHash = genesisContract.getCodeHash()
-    // this.tokenCodeHash = toHex(mvc.crypto.Hash.sha256ripemd160(scriptBuf))
     this.tokenCodeHash = tokenContract.getCodeHash()
+
+    let tokenContractV3 = TokenFactory.getDummyInstance(3)
+    tokenContractV3.setDataPart('')
+    let genesisContractV3 = TokenGenesisFactory.getDummyInstance(3)
+    genesisContractV3.setDataPart('')
+    this.tokenGenesisCodeHashV3 = genesisContractV3.getCodeHash()
+    this.tokenCodeHashV3 = tokenContractV3.getCodeHash()
   }
 }

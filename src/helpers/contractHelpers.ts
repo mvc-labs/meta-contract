@@ -134,7 +134,7 @@ export function getGenesisIdentifiers({
       unlockContractCodeHashArray,
       version,
     )
-    let newGenesisContract = TokenGenesisFactory.createContract()
+    let newGenesisContract = TokenGenesisFactory.createContract(version)
     newGenesisContract.setFormatedDataPartFromLockingScript(genesisLockingScript)
     newGenesisContract.setFormatedDataPart({
       sensibleID: {

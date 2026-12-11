@@ -1,0 +1,207 @@
+import "tokenProto.scrypt";
+import "../txUtil.scrypt";
+import "../backtrace.scrypt";
+import "tokenAmountCheckProto.scrypt";
+
+/**
+ * Token (MCP02 FT v3 — Security Hardened)
+ *
+ * Security fixes over MCP02 FT v2 (c9cc7bbd...):
+ *   1. [FIX Vuln #1 — Critical] P2PKH vs Contract namespace collision ("PubKey-as-ContractScript"):
+ *      OP_UNLOCK_FROM_CONTRACT now requires explicit `contractScript` with `len(contractScript) > 65`
+ *      and `sha256(contractScript) == contractTxProof.scriptHash`. Since valid secp256k1 public keys
+ *      are strictly 33 bytes (compressed) or 65 bytes (uncompressed), no revealed P2PKH public key can
+ *      impersonate a contract locking script without a HASH160 second-preimage (2^160).
+ *      OP_TRANSFER and BURN_ADDRESS paths pin `contractScript == b''` to prevent txid malleability.
+ *      Preserves `contractAddress == hash160(contractScript)` for 100% zero-redeploy compatibility
+ *      with existing Orderbook V2, MRC-721 Atomic Swap, Swap, NFT, and Escrow contracts.
+ *   2. [FIX Vuln #2 — Critical] BURN_ADDRESS signatureless resurrection:
+ *      Strictly separates `verifyAmountCheckContract` whitelists by `operation`:
+ *      OP_TRANSFER accepts ONLY `transferAmountCheckCodeHashArray`;
+ *      OP_UNLOCK_FROM_CONTRACT accepts ONLY `unlockAmountCheckCodeHashArray` (which enforces
+ *      `sumOutputToken == 0` whenever any input is `BURN_ADDRESS`).
+ *   3. [FIX Vuln #3 — High] C-1 defense-in-depth & ecosystem alignment:
+ *      Compiled against C-1 hardened `txUtil.scrypt` (`len(txHeader) == 112 && txHeader[:4] == 0x0a000000`),
+ *      explicit bounds checks on all array/prevout indices, `TokenProto.checkDataLen`, and aligned with
+ *      C-1 `TokenUnlockContractCheck` codeHashes used by Orderbook V2 & MRC-721 Atomic Swap.
+ *
+ * TokenProto tail layout is 100% unchanged for zero-change indexer/explorer compatibility.
+ */
+contract TokenV3 {
+
+    bytes[5] transferAmountCheckCodeHashArray;
+    bytes[5] unlockAmountCheckCodeHashArray;
+
+    public function unlock(
+        SigHashPreimage txPreimage,
+        bytes prevouts,
+        // amountCheck
+        int tokenInputIndex,
+        int amountCheckHashIndex,
+        int amountCheckInputIndex,
+        TxOutputProof amountCheckTxProof,
+        bytes amountCheckScript,
+        // token
+        int prevTokenInputIndex,
+        bytes prevTokenAddress,
+        int prevTokenAmount,
+        bytes tokenTxHeader,
+        TxInputProof tokenTxInputProof,
+        TxOutputProof prevTokenTxProof,
+        // sig data
+        PubKey senderPubKey,
+        Sig senderSig,
+        // contract
+        int contractInputIndex,
+        TxOutputProof contractTxProof,
+        bytes contractScript,
+        // op
+        int operation) {
+
+        // verify this tx's version and prevouts commitment
+        require(Utils.fromLEUnsigned(SigHash.nVersion(txPreimage)) == ProtoHeader.TX_VERSION);
+        require(hash256(prevouts) == SigHash.hashPrevouts(txPreimage));
+
+        bytes tokenScript = SigHash.scriptCode(txPreimage);
+        int tokenScriptLen = len(tokenScript);
+        require(TokenProto.checkDataLen(tokenScript, tokenScriptLen));
+
+        if (operation == TokenProto.OP_TRANSFER) {
+            bytes senderAddress = TokenProto.getTokenAddress(tokenScript, tokenScriptLen);
+
+            // burning address is not allowed to unlock token from sig
+            require(senderAddress != TokenProto.BURN_ADDRESS);
+
+            // pin unused contractScript to empty bytes to eliminate witness bloat / txid malleability
+            require(contractScript == b'');
+
+            // authorize P2PKH holder
+            require(hash160(senderPubKey) == senderAddress);
+            require(checkSig(senderSig, senderPubKey));
+        }
+        else if (operation == TokenProto.OP_UNLOCK_FROM_CONTRACT) {
+            bytes contractHash = TokenProto.getTokenAddress(tokenScript, tokenScriptLen);
+            // BURN_ADDRESS skips contract auth here and is strictly forced to burn-only (sumOutputToken == 0)
+            // by TokenUnlockContractCheck (enforced via operation-isolated whitelist below).
+            if (contractHash != TokenProto.BURN_ADDRESS) {
+                // [FIX Vuln #1] Reject any script <= 65 bytes (eliminates 33B compressed & 65B uncompressed pubkeys)
+                require(len(contractScript) > 65);
+                require(sha256(contractScript) == contractTxProof.scriptHash);
+                require(contractHash == ripemd160(contractTxProof.scriptHash));
+
+                // verify the contract locking script exists at contractInputIndex in prevouts
+                require(contractInputIndex >= 0);
+                bytes contractOutpoint = prevouts[contractInputIndex * TxUtil.OUTPOINT_LEN : (contractInputIndex + 1) * TxUtil.OUTPOINT_LEN];
+                TxUtil.verifyTxOutput(contractTxProof, contractOutpoint);
+            }
+            else {
+                require(contractScript == b'');
+            }
+        }
+        else {
+            // reject any unknown operation
+            require(false);
+        }
+
+        // backtrace verify
+        bytes genesisTxid = TokenProto.getGenesisTxid(tokenScript, tokenScriptLen);
+
+        if (genesisTxid != hash256(prevTokenTxProof.txHeader) + tokenTxInputProof.outputIndexBytes) {
+            // backtrace to genesis contract
+            bytes genesisHash = TokenProto.getGenesisHash(tokenScript, tokenScriptLen);
+            bool backtraceGenesis = (genesisHash == ripemd160(prevTokenTxProof.scriptHash));
+
+            // backtrace to token contract
+            require(len(prevTokenAddress) == ProtoHeader.ADDRESS_LEN);
+            bytes prevTokenScript = TokenProto.getNewTokenScript(tokenScript, tokenScriptLen, prevTokenAddress, prevTokenAmount);
+            bool backtraceToken = (sha256(prevTokenScript) == prevTokenTxProof.scriptHash);
+
+            require(backtraceGenesis || backtraceToken);
+        }
+
+        // verify tx and prevTx script (C-1 TxHeader length/version enforced inside TxUtil)
+        bytes thisOutpoint = SigHash.outpoint(txPreimage);
+        require(prevTokenInputIndex >= 0);
+        Backtrace.verify(thisOutpoint, tokenTxHeader, prevTokenInputIndex, prevTokenTxProof, genesisTxid, tokenTxInputProof);
+
+        // verify amountCheck contract
+        bytes tokenID = TokenProto.getTokenID(tokenScript, tokenScriptLen);
+        bytes tokenCodeHash = TokenProto.getScriptCodeHash(tokenScript, tokenScriptLen);
+        this.verifyAmountCheckContract(
+            prevouts,
+            amountCheckHashIndex,
+            amountCheckInputIndex,
+            amountCheckTxProof,
+            amountCheckScript,
+            tokenID,
+            tokenCodeHash,
+            thisOutpoint,
+            tokenInputIndex,
+            operation
+        );
+
+        require(Tx.checkPreimageSigHashType(txPreimage, ProtoHeader.SIG_HASH_ALL));
+    }
+
+    function verifyAmountCheckContract(
+        bytes prevouts,
+        int amountCheckHashIndex,
+        int amountCheckInputIndex,
+        TxOutputProof amountCheckTxProof,
+        bytes amountCheckScript,
+        bytes tokenID,
+        bytes tokenCodeHash,
+        bytes thisOutpoint,
+        int tokenInputIndex,
+        int operation) : bool {
+
+        require(amountCheckInputIndex >= 0);
+        bytes amountCheckOutpoint = prevouts[amountCheckInputIndex * TxUtil.OUTPOINT_LEN : (amountCheckInputIndex + 1) * TxUtil.OUTPOINT_LEN];
+
+        // verify amountCheckScript belongs to amountCheckOutpoint
+        require(sha256(amountCheckScript) == amountCheckTxProof.scriptHash);
+        TxUtil.verifyTxOutput(amountCheckTxProof, amountCheckOutpoint);
+
+        // check tokenID and tokenCodeHash
+        int amountCheckScriptLen = len(amountCheckScript);
+        require(tokenID == amountCheckScript[amountCheckScriptLen - AmountCheckProto.TOKEN_ID_OFFSET : amountCheckScriptLen - AmountCheckProto.TOKEN_ID_OFFSET + ProtoHeader.UNIQUE_ID_LEN]);
+        require(tokenCodeHash == amountCheckScript[amountCheckScriptLen - AmountCheckProto.TOKEN_CODE_HASH_OFFSET : amountCheckScriptLen - AmountCheckProto.TOKEN_ID_OFFSET]);
+
+        // get token output number
+        int nReceivers = Utils.fromLEUnsigned(amountCheckScript[amountCheckScriptLen - AmountCheckProto.NRECERIVERS_OFFSET : amountCheckScriptLen - AmountCheckProto.TOKEN_CODE_HASH_OFFSET]);
+
+        int pos = AmountCheckProto.NRECERIVERS_OFFSET + nReceivers * (ProtoHeader.ADDRESS_LEN + ProtoHeader.AMOUNT_LEN) + 4;
+        // get token input number
+        int nSenders = Utils.fromLEUnsigned(amountCheckScript[amountCheckScriptLen - pos : amountCheckScriptLen - pos + 4]);
+
+        // check if this token input is verified by amountCheck contract
+        require(tokenInputIndex >= 0 && tokenInputIndex < nSenders);
+        if (operation == TokenProto.OP_UNLOCK_FROM_CONTRACT) {
+            require(nReceivers >= 0);
+            bytes inputIndexArray = amountCheckScript[amountCheckScriptLen - pos - nSenders * 4 : amountCheckScriptLen - pos];
+            pos += nSenders * 4;
+            tokenInputIndex = Utils.fromLEUnsigned(inputIndexArray[tokenInputIndex * 4 : (tokenInputIndex + 1) * 4]);
+        }
+        else {
+            require(nReceivers > 0);
+        }
+
+        // code hash excludes varOpPush + data payload
+        int dataOffset = TxUtil.getVarOpLen(pos) + pos;
+
+        bytes hash = hash160(amountCheckScript[: amountCheckScriptLen - dataOffset]);
+
+        // [FIX Vuln #2] Strictly isolate transferCheck vs unlockContractCheck whitelists by operation
+        require(amountCheckHashIndex >= 0 && amountCheckHashIndex < 5);
+        if (operation == TokenProto.OP_TRANSFER) {
+            require(hash == this.transferAmountCheckCodeHashArray[amountCheckHashIndex]);
+        }
+        else {
+            require(hash == this.unlockAmountCheckCodeHashArray[amountCheckHashIndex]);
+        }
+
+        // verify tokenInputIndex points to thisOutpoint in prevouts
+        require(thisOutpoint == prevouts[tokenInputIndex * 36 : (tokenInputIndex + 1) * 36]);
+        return true;
+    }
+}

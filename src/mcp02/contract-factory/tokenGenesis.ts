@@ -1,24 +1,10 @@
-import * as BN from '../../bn.js'
 import * as mvc from '../../mvc'
 import { ContractAdapter } from '../../common/ContractAdapter'
-import {
-  dummyAddress,
-  dummyPadding,
-  dummyPayload,
-  dummyPk,
-  dummyRabinPubKey,
-  dummyRabinPubKeyHashArray,
-  dummySigBE,
-  dummyTx,
-} from '../../common/dummy'
 import { PROTO_TYPE } from '../../common/protoheader'
-import { PLACE_HOLDER_SIG } from '../../common/utils'
 import {
   buildContractClass,
   Bytes,
   FunctionCall,
-  getPreimage,
-  Int,
   PubKey,
   Ripemd160,
   Sig,
@@ -26,27 +12,33 @@ import {
   toHex,
 } from '../../scryptlib'
 import * as ftProto from '../contract-proto/token.proto'
-import { TokenFactory } from './token'
 const genesisTokenIDTxid = '0000000000000000000000000000000000000000000000000000000000000000'
-export class TokenGenesis extends ContractAdapter {
-  private constuctParams: {
-    // pubKey: mvc.PublicKey
+
+function loadTokenGenesisDesc(version: number) {
+  if (version === 3) {
+    return require('../contract-desc/tokenGenesis-v3_desc.json')
   }
+  return require('../contract-desc/tokenGenesis_desc.json')
+}
+
+export class TokenGenesis extends ContractAdapter {
+  private constuctParams: {}
+  public readonly version: number
   private _formatedDataPart: ftProto.FormatedDataPart
 
-  // constructor(constuctParams: { pubKey: mvc.PublicKey }) {
-  constructor(constuctParams: {}) {
-    let desc = require('../contract-desc/tokenGenesis_desc.json')
+  constructor(constuctParams: {}, version: number = 2) {
+    let desc = loadTokenGenesisDesc(version)
     let ClassObj = buildContractClass(desc)
     let contract = new ClassObj()
     super(contract)
 
     this.constuctParams = constuctParams
+    this.version = version
     this._formatedDataPart = {}
   }
 
   clone() {
-    let contract = new TokenGenesis(this.constuctParams)
+    let contract = new TokenGenesis(this.constuctParams, this.version)
     contract.setFormatedDataPart(this.getFormatedDataPart())
     return contract
   }
@@ -138,63 +130,33 @@ export class TokenGenesis extends ContractAdapter {
 
 export class TokenGenesisFactory {
   public static lockingScriptSize: number
+  public static lockingScriptSizeV3: number
 
-  public static getLockingScriptSize() {
-    return this.lockingScriptSize
+  public static getLockingScriptSize(version: number = 2) {
+    return version === 3 ? this.lockingScriptSizeV3 : this.lockingScriptSize
   }
 
   /**
    * create genesis contract
-   * @param {Object} issuerPubKey issuer public key used to unlocking genesis contract
-   * @param {string} tokenName the token name
-   * @param {string} tokenSymbol the token symbol
-   * @param {number} decimalNum the token amount decimal number
-   * @returns
+   * @param version MCP02 FT contract version (2 or 3)
    */
-  public static createContract() {
-    return new TokenGenesis({})
+  public static createContract(version: number = 2) {
+    return new TokenGenesis({}, version)
   }
 
-  public static getDummyInstance() {
-    let contract = this.createContract()
-    // contract.setFormatedDataPart({}) // TODO:
+  public static getDummyInstance(version: number = 2) {
+    let contract = this.createContract(version)
     contract.setDataPart('')
     return contract
   }
-  public static calLockingScriptSize() {
-    let contract = this.getDummyInstance()
+
+  public static calLockingScriptSize(version: number = 2) {
+    let contract = this.getDummyInstance(version)
     let size = contract.lockingScript.toBuffer().length
     return size
   }
 
   public static calUnlockingScriptSize(opreturnData) {
-    let opreturnScriptHex = ''
-    if (opreturnData) {
-      let script = mvc.Script.buildSafeDataOut(opreturnData)
-      opreturnScriptHex = script.toHex()
-    }
-    let contract = this.getDummyInstance()
-    let tokenContract = TokenFactory.getDummyInstance()
-    // const preimage = getPreimage(dummyTx, contract.lockingScript.toASM(), 1) // TODO: fix dummy
-
     return 10000
-
-    // let unlockResult = contract.unlock({
-    //   txPreimage: new SigHashPreimage(toHex(preimage)),
-    //   sig: new Sig(toHex(sig)),
-    //   rabinMsg: new Bytes(toHex(rabinMsg)),
-    //   rabinPaddingArray,
-    //   rabinSigArray,
-    //   rabinPubKeyIndexArray,
-    //   rabinPubKeyVerifyArray,
-    //   rabinPubKeyHashArray: new Bytes(toHex(dummyRabinPubKeyHashArray)),
-    //   genesisSatoshis: 1000,
-    //   tokenScript: new Bytes(tokenContract.lockingScript.toHex()),
-    //   tokenSatoshis: 1000,
-    //   changeAddress: new Ripemd160(toHex(dummyAddress.hashBuffer)),
-    //   changeSatoshis: 1000,
-    //   opReturnScript: new Bytes(opreturnScriptHex),
-    // })
-    // return (unlockResult.toScript() as mvc.Script).toBuffer().length
   }
 }

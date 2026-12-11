@@ -23,7 +23,7 @@ export { TxComposer } from './tx-composer'
 export { Wallet } from './wallet'
 
 import { NftManager } from './mcp01'
-import { FtManager } from './mcp02'
+import { FtManager, ContractUtil as FtContractUtil, determineCodehashVersion } from './mcp02'
 const SensibleNFT = NftManager
 const SensibleFT = FtManager
-export { SensibleNFT, SensibleFT, NftManager, FtManager }
+export { SensibleNFT, SensibleFT, NftManager, FtManager, FtContractUtil, determineCodehashVersion }
