@@ -5,6 +5,7 @@ import {
   TokenUnlockContractCheckFactory,
 } from '../../src/mcp02/contract-factory/tokenUnlockContractCheck'
 import { BURN_ADDRESS } from '../../src/mcp02/constants'
+import { TokenGenesisFactory } from '../../src/mcp02/contract-factory/tokenGenesis'
 import * as ftProto from '../../src/mcp02/contract-proto/token.proto'
 
 const VERIFY_FLAGS =
@@ -364,7 +365,7 @@ describe('MCP02 FT v3 SDK & Backward Compatibility (Real MVC VM)', () => {
     expect(bobUtxosAfter[0].tokenAmount).to.equal('100000006000000')
   })
 
-  it('preserves 100% backward compatibility for legacy FT v2 genesis -> mint -> transfer -> burn', async () => {
+  it('blocks legacy FT v1/v2 genesis, mint, and issue (FT v3 only enforcement)', async () => {
     const api = new InMemoryApi(network)
     api.addTx(makeFundingTx(purseAddr, 50_000_000, 2))
 
@@ -376,49 +377,103 @@ describe('MCP02 FT v3 SDK & Backward Compatibility (Real MVC VM)', () => {
     })
     ;(ftManager as any)._api = api
 
-    const genRes = await ftManager.genesis({
-      version: 2,
+    // 1. genesis() must reject version 1 and version 2
+    for (const legacyVer of [1, 2]) {
+      let rejected = false
+      try {
+        await ftManager.genesis({
+          version: legacyVer,
+          tokenName: `LEGACY_V${legacyVer}`,
+          tokenSymbol: `LV${legacyVer}`,
+          decimalNum: 8,
+          genesisWif: issuerWif,
+        })
+      } catch (e: any) {
+        rejected = /retired|Only FT v3/i.test(String(e?.message || e))
+      }
+      expect(rejected, `expected genesis(version=${legacyVer}) to be rejected`).to.equal(true)
+    }
+
+    // 2. Synthesize an existing on-chain legacy v2 TokenGenesis UTXO
+    const legacyGenesisContract = TokenGenesisFactory.createContract(2)
+    legacyGenesisContract.setFormatedDataPart({
       tokenName: 'LEGACY_V2',
       tokenSymbol: 'LV2',
       decimalNum: 8,
-      genesisWif: issuerWif,
+      tokenAddress: issuerKey.toAddress(network).hashBuffer.toString('hex'),
     })
-    expect(genRes.codehash).to.equal(FtContractUtil.tokenCodeHash)
-    verifyAllInputs(genRes.tx, api.txMap)
-
-    // Auto-detects v2 on mint()
-    const mintRes = await ftManager.mint({
-      sensibleId: genRes.sensibleId,
-      genesisWif: issuerWif,
-      receiverAddress: aliceAddr.toString(),
-      tokenAmount: '1000000000',
-      allowIncreaseMints: false,
-    })
-    verifyAllInputs(mintRes.tx, api.txMap)
-
-    const transferRes = await ftManager.transfer({
-      codehash: genRes.codehash,
-      genesis: genRes.genesis,
-      senderWif: aliceWif,
-      receivers: [{ address: burnAddr.toString(), amount: '400000000' }],
-    })
-    verifyAllInputs(transferRes.routeCheckTx, api.txMap)
-    verifyAllInputs(transferRes.tx, api.txMap)
-
-    const burnUtxos = await api.getFungibleTokenUnspents(
-      genRes.codehash,
-      genRes.genesis,
-      burnAddr.toString()
+    const legacyGenesisTx = new mvc.Transaction()
+    legacyGenesisTx.version = 10
+    legacyGenesisTx.addInput(
+      new mvc.Transaction.Input({
+        prevTxId: '11'.repeat(32),
+        outputIndex: 0,
+        script: mvc.Script.empty(),
+      }),
+      mvc.Script.buildPublicKeyHashOut(purseAddr),
+      10_000
     )
-    expect(burnUtxos.length).to.equal(1)
+    legacyGenesisTx.addOutput(
+      new mvc.Transaction.Output({
+        script: legacyGenesisContract.lockingScript,
+        satoshis: 1_000,
+      })
+    )
+    api.addTx(legacyGenesisTx)
 
-    const burnRes = await ftManager.burn({
-      codehash: genRes.codehash,
-      genesis: genRes.genesis,
-      ftUtxos: burnUtxos,
-    })
-    verifyAllInputs(burnRes.routeCheckTx, api.txMap)
-    verifyAllInputs(burnRes.tx, api.txMap)
+    const sensibleIdBuf = Buffer.concat([
+      Buffer.from(legacyGenesisTx.id, 'hex').reverse(),
+      Buffer.alloc(4),
+    ])
+    const legacySensibleId = sensibleIdBuf.toString('hex')
+
+    // 3. mint() without explicit version must reject non-v3 genesis UTXO
+    let mintAutoRejected = false
+    try {
+      await ftManager.mint({
+        sensibleId: legacySensibleId,
+        genesisWif: issuerWif,
+        receiverAddress: aliceAddr.toString(),
+        tokenAmount: '1000000000',
+        allowIncreaseMints: false,
+      })
+    } catch (e: any) {
+      mintAutoRejected = /retired|restricted to FT v3/i.test(String(e?.message || e))
+    }
+    expect(mintAutoRejected, 'expected mint() on legacy v2 genesis UTXO to be rejected').to.equal(true)
+
+    // 4. mint() with explicit legacy version=2 must reject immediately
+    let mintVer2Rejected = false
+    try {
+      await ftManager.mint({
+        version: 2,
+        sensibleId: legacySensibleId,
+        genesisWif: issuerWif,
+        receiverAddress: aliceAddr.toString(),
+        tokenAmount: '1000000000',
+        allowIncreaseMints: false,
+      })
+    } catch (e: any) {
+      mintVer2Rejected = /retired|Only FT v3/i.test(String(e?.message || e))
+    }
+    expect(mintVer2Rejected, 'expected mint(version=2) to be rejected').to.equal(true)
+
+    // 5. issue() with legacy codehash must reject immediately
+    let issueRejected = false
+    try {
+      await ftManager.issue({
+        genesis: '00'.repeat(20),
+        codehash: FtContractUtil.tokenCodeHash,
+        sensibleId: legacySensibleId,
+        genesisWif: issuerWif,
+        receiverAddress: aliceAddr.toString(),
+        tokenAmount: '1000000000',
+        allowIncreaseMints: false,
+      })
+    } catch (e: any) {
+      issueRejected = /retired|Only FT v3/i.test(String(e?.message || e))
+    }
+    expect(issueRejected, 'expected issue() with legacy v2 codehash to be rejected').to.equal(true)
   })
 
   it('validates ALL receivers in checkParamReceivers (not only index 0) [Agent-A A-4]', async () => {

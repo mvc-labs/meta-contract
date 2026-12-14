@@ -354,8 +354,8 @@ export class FtManager {
     )
 
     $.checkArgument(
-      _.isNumber(version) && version >= 1 && version <= 3,
-      'version should be a number and must be between 1 and 3'
+      _.isNumber(version) && version === 3,
+      'Legacy MCP02 FT v1/v2 genesis is retired. Only FT v3 (version = 3) is allowed.'
     )
 
     const utxoInfo = await prepareUtxos(this.purse, this.api, this.network, utxosInput)
@@ -420,6 +420,14 @@ export class FtManager {
     opreturnData?: any
     noBroadcast?: boolean
   }) {
+    if (options.codehash) {
+      const normalized = options.codehash.trim().toLowerCase()
+      $.checkArgument(
+        normalized === ContractUtil.tokenCodeHashV3 ||
+          normalized === ContractUtil.tokenGenesisCodeHashV3,
+        `Legacy MCP02 FT v1/v2 issue is retired (${options.codehash}). Only FT v3 (${ContractUtil.tokenCodeHashV3}) is allowed.`
+      )
+    }
     return this.mint(options)
   }
 
@@ -452,8 +460,8 @@ export class FtManager {
     $.checkArgument(tokenAmount, 'tokenAmount is required')
     if (version !== undefined) {
       $.checkArgument(
-        _.isNumber(version) && version >= 1 && version <= 3,
-        'version should be a number and must be between 1 and 3'
+        _.isNumber(version) && version === 3,
+        'Legacy MCP02 FT v1/v2 minting is retired. Only FT v3 (version = 3) is allowed.'
       )
     }
 
@@ -699,20 +707,20 @@ export class FtManager {
     let firstGenesisCodeHash = ftProto.getQueryCodehash(firstGenesisScriptBuf)
     let isV3Genesis = firstGenesisCodeHash === ContractUtil.tokenGenesisCodeHashV3
 
-    let resolvedVersion = version
-    if (resolvedVersion === undefined) {
-      resolvedVersion = isV3Genesis ? 3 : 2
-    } else if (isV3Genesis && resolvedVersion !== 3) {
+    if (!isV3Genesis) {
       throw new CodeError(
         ErrCode.EC_INVALID_ARGUMENT,
-        `Genesis UTXO is FT v3 (${firstGenesisCodeHash}), but version ${resolvedVersion} was requested`
-      )
-    } else if (!isV3Genesis && resolvedVersion === 3) {
-      throw new CodeError(
-        ErrCode.EC_INVALID_ARGUMENT,
-        `Genesis UTXO is legacy (${firstGenesisCodeHash}), cannot mint with version 3`
+        `Legacy MCP02 FT genesis UTXO (${firstGenesisCodeHash}) is retired; minting is restricted to FT v3 (${ContractUtil.tokenGenesisCodeHashV3}).`
       )
     }
+
+    if (version !== undefined && version !== 3) {
+      throw new CodeError(
+        ErrCode.EC_INVALID_ARGUMENT,
+        `Genesis UTXO is FT v3 (${firstGenesisCodeHash}), and legacy version ${version} minting is retired`
+      )
+    }
+    let resolvedVersion = 3
 
     let genesisContract = TokenGenesisFactory.createContract(resolvedVersion)
 
@@ -1007,6 +1015,10 @@ export class FtManager {
     tokenAddress: string
     opreturnData?: any
   }) {
+    $.checkArgument(
+      version === 3,
+      'Legacy MCP02 FT v1/v2 genesis is retired. Only FT v3 (version = 3) is allowed.'
+    )
     //create genesis contract
     let genesisContract = TokenGenesisFactory.createContract(version)
 
