@@ -1,0 +1,331 @@
+import "../protoheader.scrypt";
+import "../txUtil.scrypt";
+import "nftProto.scrypt";
+import "../token/tokenProto.scrypt";
+import "../token/tokenAmountCheckProto.scrypt";
+import "nftSellFtV2Proto.scrypt";
+import "tokenBuyNftV2Proto.scrypt";
+
+/**
+ * NftSellForTokenV2 - Hardened SIGHASH_ALL MCP01 NFT v3 for MCP02 FT v3 atomic swap contract.
+ *
+ * Zero constructor parameters: all listing terms live in the 199-byte Proto-108 tail so
+ * every FT listing shares one constant scriptCodeHash for zero-trust indexer discovery, while
+ * `salt(8B)` gives each listing a globally unique `hash160(thisScript)` (eliminating NFT pooling).
+ *
+ * Canonical 6-input (0-sig self-funded) or 7-input (with 1 buyer SPACE fee P2PKH) SettleTx layout:
+ *   inputs[0]       = this NftSellForTokenV2 UTXO (strictly pinned to slot 0)
+ *   inputs[1]       = locked NftV3 UTXO (nftAddress == hash160(thisScript), FROZEN_NFT_V3_CODEHASH)
+ *   inputs[2]       = whitelisted NftUnlockContractCheckV3 UTXO (OUT_10 or OUT_20)
+ *   inputs[3]       = canonical TokenBuyForNftV2 (FROZEN_TOKEN_BUY_NFT_V2_CODEHASH, bound to this listing & NFT)
+ *   inputs[4]       = locked TokenV3 UTXO (tokenAddress == hash160(inputs[3]) != hash160(thisScript))
+ *   inputs[5]       = canonical TokenUnlockContractCheckV3 (4to8 or 8to12, nSenders=1, onlyTokenInputIdx=4)
+ *   inputs[6]       = optional buyer SPACE fee P2PKH (7-input mode)
+ *   outputs[0]      = NftV3(buyerAddr, nftOutputSatoshis)
+ *   outputs[1..N-1] = paddingOutputs (exact N-1 safe outputs: strictly 25B P2PKH or 0-sat 006a)
+ *   outputs[N]      = TokenV3(sellerAddr, tokenAmount, tokenOutputSatoshis)        -- index == N >= nInputs
+ *   outputs[N+1]    = TokenV3(feeAddr, feeAmount, tokenOutputSatoshis)             -- optional FT fee
+ *   outputs[last]   = TokenV3(buyerAddr, buyerChangeFtAmount, tokenOutputSatoshis) -- optional buyer FT change
+ *
+ * Co-located asset protection (Audit F-01 / N-03):
+ *   Independently locks inputs[0,1,3,4,5], enforces nInputs in {6,7}, restricts inputs[5] to
+ *   nSenders == 1 && onlyTokenInputIdx == 4, forbids tokenAddress == hash160(thisScript), restricts
+ *   paddingOutputs to 25B P2PKH or 0-sat 006a, and replaces free restOutputs with explicit
+ *   buyerChangeFtAmount — mathematically sealing co-located NFT/FT theft & 0-cost self-funded buyouts.
+ *
+ * Operational note (Audit NF-D):
+ *   The 6/7-input SettleTx TXID inherits witness malleability from already-frozen mainnet FT v3
+ *   (TokenV3 / TokenUnlockContractCheckV3); do not pre-sign 0-conf child txs depending on SettleTx
+ *   TXID before on-chain confirmation. cancel() itself binds inputs[1] via TxUtil.verifyTxOutput and
+ *   nftAddress == hash160(thisScript) for zero 3rd-party cancel TXID malleability (Audit R2-01 / NF-C).
+ */
+contract NftSellForTokenV2 {
+
+    static const int MAX_PADDING = 6;
+
+    // Canonical frozen MCP01 NFT v3, mainnet MCP02 FT v3, and TokenBuyForNftV2 scriptCodeHashes.
+    // Enforced in sell() ONLY; cancel() and reclaimOrphan() stay unlocked & version-agnostic.
+    static const bytes FROZEN_NFT_V3_CODEHASH = b'6d21e1b3cfe22730b567489c003e96e22a23388b';
+    static const bytes FROZEN_FT_V3_CODEHASH = b'f3bf58064d4a814149df16fea71d3f69c30460ee';
+    static const bytes FROZEN_TOKEN_BUY_NFT_V2_CODEHASH = b'55617d3e45699b9d5c986e5ef870133fb9f06c6a';
+
+    // Canonical frozen C-1 TokenUnlockContractCheckV3 codeHashes (slot 0 = 4to8, slot 1 = 8to12).
+    static const bytes UNLOCK_CHECK_CODE_HASH_4TO8 = b'88ba55653c7ae124d0e97d9d0bace80113aa4eed';
+    static const bytes UNLOCK_CHECK_CODE_HASH_8TO12 = b'acec77afd75c44915082d8c43a04ec6389727187';
+
+    static function checkSafePaddingOutputs(bytes rawOutputs, int expectedCount) : bool {
+        bool ok = expectedCount >= 0 && expectedCount <= MAX_PADDING;
+        int totalLen = len(rawOutputs);
+        int offset = 0;
+        loop (MAX_PADDING) : i {
+            if (ok && i < expectedCount) {
+                if (offset + 11 <= totalLen && rawOutputs[offset : offset + 11] == b'000000000000000002006a') {
+                    offset += 11;
+                }
+                else if (offset + 34 <= totalLen
+                    && rawOutputs[offset + 8 : offset + 12] == b'1976a914'
+                    && rawOutputs[offset + 32 : offset + 34] == b'88ac') {
+                    int sats = Utils.fromLEUnsigned(rawOutputs[offset : offset + 8]);
+                    if (sats >= NftSellFtV2Proto.DUST_LIMIT && sats <= NftSellFtV2Proto.MAX_SATOSHIS) {
+                        offset += 34;
+                    }
+                    else {
+                        ok = false;
+                    }
+                }
+                else {
+                    ok = false;
+                }
+            }
+        }
+        return ok && offset == totalLen;
+    }
+
+    public function sell(
+        SigHashPreimage txPreimage,
+        bytes prevouts,
+        // input[1]: locked NftV3 proof
+        bytes nftScript,
+        bytes nftTxHeader,
+        bytes nftTxHashProof,
+        bytes nftTxSatoshiBytes,
+        // input[3]: canonical TokenBuyForNftV2 escrow proof
+        bytes escrowScript,
+        bytes escrowTxHeader,
+        bytes escrowTxHashProof,
+        bytes escrowTxSatoshiBytes,
+        // input[4]: canonical TokenV3 proof (must be locked to hash160(escrowScript))
+        bytes tokenScript,
+        bytes tokenTxHeader,
+        bytes tokenTxHashProof,
+        bytes tokenTxSatoshiBytes,
+        // input[5]: canonical TokenUnlockContractCheckV3 (4to8 or 8to12, nSenders=1, idx=4) proof
+        int unlockCheckHashIndex,
+        bytes amountCheckScript,
+        bytes checkTxHeader,
+        bytes checkTxHashProof,
+        bytes checkTxSatoshiBytes,
+        // sell params
+        Ripemd160 buyerAddr,
+        int nftOutputSatoshis,
+        int tokenOutputSatoshis,
+        int buyerChangeFtAmount,
+        bytes paddingOutputs
+    ) {
+        require(Utils.fromLEUnsigned(SigHash.nVersion(txPreimage)) == ProtoHeader.TX_VERSION);
+
+        bytes thisScript = SigHash.scriptCode(txPreimage);
+        int slen = len(thisScript);
+        require(NftSellFtV2Proto.checkDataLen(thisScript, slen));
+        require(NftSellFtV2Proto.checkProtoHeader(thisScript, slen));
+
+        bytes sellerAddr = NftSellFtV2Proto.getSellerAddr(thisScript, slen);
+        require(sellerAddr != ProtoHeader.NULL_ADDRESS);
+
+        require(hash256(prevouts) == SigHash.hashPrevouts(txPreimage));
+
+        // 1. Strict 6-input or 7-input layout and input[0] slot binding.
+        int prevoutsLen = len(prevouts);
+        require(prevoutsLen == 6 * TxUtil.OUTPOINT_LEN || prevoutsLen == 7 * TxUtil.OUTPOINT_LEN);
+        int nInputs = prevoutsLen / TxUtil.OUTPOINT_LEN;
+        bytes listingOutpoint = prevouts[0 : TxUtil.OUTPOINT_LEN];
+        require(SigHash.outpoint(txPreimage) == listingOutpoint);
+
+        // 2. Read & validate listing terms (pin canonical NftV3 + FT v3 codeHashes + uint64 sum bounds).
+        bytes nftCodeHash = NftSellFtV2Proto.getNftCodeHash(thisScript, slen);
+        require(nftCodeHash == FROZEN_NFT_V3_CODEHASH);
+        bytes nftID = NftSellFtV2Proto.getNftID(thisScript, slen);
+        bytes nftGenesis = NftSellFtV2Proto.getNftGenesis(thisScript, slen);
+        int tokenIndex = NftSellFtV2Proto.getTokenIndex(thisScript, slen);
+
+        bytes tokenID = NftSellFtV2Proto.getTokenID(thisScript, slen);
+        bytes tokenCodeHash = NftSellFtV2Proto.getTokenCodeHash(thisScript, slen);
+        require(tokenCodeHash == FROZEN_FT_V3_CODEHASH);
+        int tokenAmount = NftSellFtV2Proto.getTokenAmount(thisScript, slen);
+        require(tokenAmount > 0 && tokenAmount <= NftSellFtV2Proto.MAX_UINT64);
+
+        bytes feeAddr = NftSellFtV2Proto.getFeeAddr(thisScript, slen);
+        int feeAmount = NftSellFtV2Proto.getFeeAmount(thisScript, slen);
+        if (feeAddr == ProtoHeader.NULL_ADDRESS) {
+            require(feeAmount == 0);
+        }
+        else {
+            require(feeAmount > 0 && feeAmount <= NftSellFtV2Proto.MAX_UINT64);
+        }
+        require(tokenAmount + feeAmount <= NftSellFtV2Proto.MAX_UINT64);
+        require(buyerChangeFtAmount >= 0 && buyerChangeFtAmount <= NftSellFtV2Proto.MAX_UINT64);
+        int totalFtOut = tokenAmount + feeAmount + buyerChangeFtAmount;
+        require(totalFtOut <= NftSellFtV2Proto.MAX_UINT64);
+
+        require(nftOutputSatoshis >= NftSellFtV2Proto.DUST_LIMIT && nftOutputSatoshis <= NftSellFtV2Proto.MAX_SATOSHIS);
+        require(tokenOutputSatoshis >= NftSellFtV2Proto.DUST_LIMIT && tokenOutputSatoshis <= NftSellFtV2Proto.MAX_SATOSHIS);
+        require(buyerAddr != ProtoHeader.NULL_ADDRESS);
+
+        // 3. Verify input[1] is the exact locked NftV3 UTXO owned by hash160(thisScript).
+        bytes thisScriptHash = hash160(thisScript);
+        bytes nftOutpoint = prevouts[TxUtil.OUTPOINT_LEN : 2 * TxUtil.OUTPOINT_LEN];
+        TxOutputProof nftProof = { nftTxHeader, nftTxHashProof, nftTxSatoshiBytes, sha256(nftScript) };
+        TxUtil.verifyTxOutput(nftProof, nftOutpoint);
+
+        int nftScriptLen = len(nftScript);
+        require(NftProto.checkDataLenStrict(nftScript, nftScriptLen));
+        require(NftProto.checkProtoHeader(nftScript, nftScriptLen));
+        require(NftProto.getScriptCodeHash(nftScript, nftScriptLen) == FROZEN_NFT_V3_CODEHASH);
+        require(NftProto.getNftID(nftScript, nftScriptLen) == nftID);
+        require(NftProto.getGenesisHash(nftScript, nftScriptLen) == nftGenesis);
+        require(NftProto.getTokenIndex(nftScript, nftScriptLen) == tokenIndex);
+        require(NftProto.getNftAddress(nftScript, nftScriptLen) == thisScriptHash);
+
+        // 4. Verify input[3] is a canonical TokenBuyForNftV2 escrow bound to this listing, NFT, and buyer.
+        bytes escrowOutpoint = prevouts[3 * TxUtil.OUTPOINT_LEN : 4 * TxUtil.OUTPOINT_LEN];
+        TxOutputProof escrowProof = { escrowTxHeader, escrowTxHashProof, escrowTxSatoshiBytes, sha256(escrowScript) };
+        TxUtil.verifyTxOutput(escrowProof, escrowOutpoint);
+
+        int escrowLen = len(escrowScript);
+        require(TokenBuyNftV2Proto.checkDataLen(escrowScript, escrowLen));
+        require(TokenBuyNftV2Proto.checkProtoHeader(escrowScript, escrowLen));
+        require(TokenBuyNftV2Proto.getScriptCodeHash(escrowScript, escrowLen) == FROZEN_TOKEN_BUY_NFT_V2_CODEHASH);
+        require(TokenBuyNftV2Proto.getListingOutpoint(escrowScript, escrowLen) == listingOutpoint);
+        require(TokenBuyNftV2Proto.getNftOutpoint(escrowScript, escrowLen) == nftOutpoint);
+        require(TokenBuyNftV2Proto.getBuyerAddr(escrowScript, escrowLen) == buyerAddr);
+
+        // 5. Verify input[4] is a genuine TokenV3 UTXO owned by hash160(escrowScript) != hash160(thisScript).
+        bytes tokenOutpoint = prevouts[4 * TxUtil.OUTPOINT_LEN : 5 * TxUtil.OUTPOINT_LEN];
+        TxOutputProof tokenProof = { tokenTxHeader, tokenTxHashProof, tokenTxSatoshiBytes, sha256(tokenScript) };
+        TxUtil.verifyTxOutput(tokenProof, tokenOutpoint);
+
+        int tokenScriptLen = len(tokenScript);
+        require(TokenProto.checkDataLen(tokenScript, tokenScriptLen));
+        require(TokenProto.checkProtoHeader(tokenScript, tokenScriptLen));
+        require(TokenProto.getTokenID(tokenScript, tokenScriptLen) == tokenID);
+        require(TokenProto.getScriptCodeHash(tokenScript, tokenScriptLen) == FROZEN_FT_V3_CODEHASH);
+        bytes escrowHash = hash160(escrowScript);
+        require(escrowHash != thisScriptHash);
+        require(TokenProto.getTokenAddress(tokenScript, tokenScriptLen) == escrowHash);
+        require(TokenProto.getTokenAmount(tokenScript, tokenScriptLen) == totalFtOut);
+
+        // 6. Verify input[5] is a canonical TokenUnlockContractCheckV3 (4to8 or 8to12) with nSenders == 1
+        //    and onlyTokenInputIdx == 4, mathematically preventing multi-sender co-located FT piggybacking.
+        bytes checkOutpoint = prevouts[5 * TxUtil.OUTPOINT_LEN : 6 * TxUtil.OUTPOINT_LEN];
+        TxOutputProof checkProof = { checkTxHeader, checkTxHashProof, checkTxSatoshiBytes, sha256(amountCheckScript) };
+        TxUtil.verifyTxOutput(checkProof, checkOutpoint);
+
+        int checkLen = len(amountCheckScript);
+        require(checkLen > AmountCheckProto.NRECERIVERS_OFFSET);
+        require(tokenID == amountCheckScript[checkLen - AmountCheckProto.TOKEN_ID_OFFSET : checkLen - AmountCheckProto.TOKEN_ID_OFFSET + ProtoHeader.UNIQUE_ID_LEN]);
+        require(FROZEN_FT_V3_CODEHASH == amountCheckScript[checkLen - AmountCheckProto.TOKEN_CODE_HASH_OFFSET : checkLen - AmountCheckProto.TOKEN_ID_OFFSET]);
+
+        int nReceivers = Utils.fromLEUnsigned(amountCheckScript[checkLen - AmountCheckProto.NRECERIVERS_OFFSET : checkLen - AmountCheckProto.TOKEN_CODE_HASH_OFFSET]);
+        require(nReceivers >= 1 && nReceivers <= 3);
+
+        int pos = AmountCheckProto.NRECERIVERS_OFFSET + nReceivers * (ProtoHeader.ADDRESS_LEN + ProtoHeader.AMOUNT_LEN) + 4;
+        int dataOffset = TxUtil.getVarOpLen(pos + 4) + pos + 4;
+        require(checkLen > dataOffset);
+
+        int nSenders = Utils.fromLEUnsigned(amountCheckScript[checkLen - pos : checkLen - pos + 4]);
+        require(nSenders == 1);
+        int onlyTokenInputIdx = Utils.fromLEUnsigned(amountCheckScript[checkLen - pos - 4 : checkLen - pos]);
+        require(onlyTokenInputIdx == 4);
+
+        require(unlockCheckHashIndex == 0 || unlockCheckHashIndex == 1);
+        bytes expectedCheckCodeHash = (unlockCheckHashIndex == 0) ? UNLOCK_CHECK_CODE_HASH_4TO8 : UNLOCK_CHECK_CODE_HASH_8TO12;
+        require(hash160(amountCheckScript[: checkLen - dataOffset]) == expectedCheckCodeHash);
+
+        // 7. Verify paddingOutputs contains exactly (nInputs - 1) safe outputs (25B P2PKH or 0-sat 006a)
+        //    and seal every output slot (no free restOutputs).
+        require(checkSafePaddingOutputs(paddingOutputs, nInputs - 1));
+
+        bytes nftDeliveryOut = Utils.buildOutput(NftProto.getNewNftScript(nftScript, nftScriptLen, buyerAddr), nftOutputSatoshis);
+        bytes sellerTokenScript = TokenProto.getNewTokenScript(tokenScript, tokenScriptLen, sellerAddr, tokenAmount);
+        bytes sellerAndFeeOutputs = Utils.buildOutput(sellerTokenScript, tokenOutputSatoshis);
+        if (feeAddr != ProtoHeader.NULL_ADDRESS) {
+            bytes feeTokenScript = TokenProto.getNewTokenScript(tokenScript, tokenScriptLen, feeAddr, feeAmount);
+            sellerAndFeeOutputs += Utils.buildOutput(feeTokenScript, tokenOutputSatoshis);
+        }
+        bytes buyerChangeOutput = b'';
+        if (buyerChangeFtAmount > 0) {
+            bytes buyerChangeScript = TokenProto.getNewTokenScript(tokenScript, tokenScriptLen, buyerAddr, buyerChangeFtAmount);
+            buyerChangeOutput = Utils.buildOutput(buyerChangeScript, tokenOutputSatoshis);
+        }
+
+        require(hash256(nftDeliveryOut + paddingOutputs + sellerAndFeeOutputs + buyerChangeOutput) == SigHash.hashOutputs(txPreimage));
+        require(Tx.checkPreimageSigHashType(txPreimage, ProtoHeader.SIG_HASH_ALL));
+    }
+
+    public function cancel(
+        SigHashPreimage txPreimage,
+        bytes prevouts,
+        // input[1]: locked NFT proof (eliminates R2-01 cancel TXID malleability & NF-C unbound cancel)
+        bytes nftScript,
+        bytes nftTxHeader,
+        bytes nftTxHashProof,
+        bytes nftTxSatoshiBytes,
+        int nftOutputSatoshis,
+        bytes restOutputs,
+        PubKey sellerPubKey,
+        Sig sellerSig
+    ) {
+        // cancel() imposes no SigHash.nVersion or FROZEN_NFT_V3_CODEHASH restriction on itself,
+        // while cryptographically binding inputs[1] to the locked v10 NFT at hash160(thisScript).
+        // For empty listings or non-v10/wrong-ID recovery, use reclaimOrphan().
+        bytes thisScript = SigHash.scriptCode(txPreimage);
+        int slen = len(thisScript);
+        require(NftSellFtV2Proto.checkDataLen(thisScript, slen));
+        require(NftSellFtV2Proto.checkProtoHeader(thisScript, slen));
+
+        bytes sellerAddr = NftSellFtV2Proto.getSellerAddr(thisScript, slen);
+        require(sellerAddr != ProtoHeader.NULL_ADDRESS);
+
+        require(hash256(prevouts) == SigHash.hashPrevouts(txPreimage));
+        int prevoutsLen = len(prevouts);
+        int nInputs = prevoutsLen / TxUtil.OUTPOINT_LEN;
+        require(nInputs * TxUtil.OUTPOINT_LEN == prevoutsLen && nInputs >= 2);
+        require(SigHash.outpoint(txPreimage) == prevouts[0 : TxUtil.OUTPOINT_LEN]);
+
+        bytes nftOutpoint = prevouts[TxUtil.OUTPOINT_LEN : 2 * TxUtil.OUTPOINT_LEN];
+        TxOutputProof nftProof = { nftTxHeader, nftTxHashProof, nftTxSatoshiBytes, sha256(nftScript) };
+        TxUtil.verifyTxOutput(nftProof, nftOutpoint);
+
+        int nftScriptLen = len(nftScript);
+        require(NftProto.checkDataLenStrict(nftScript, nftScriptLen));
+        require(NftProto.checkProtoHeader(nftScript, nftScriptLen));
+        require(NftProto.getScriptCodeHash(nftScript, nftScriptLen) == NftSellFtV2Proto.getNftCodeHash(thisScript, slen));
+        require(NftProto.getNftID(nftScript, nftScriptLen) == NftSellFtV2Proto.getNftID(thisScript, slen));
+        require(NftProto.getNftAddress(nftScript, nftScriptLen) == hash160(thisScript));
+
+        require(nftOutputSatoshis >= NftSellFtV2Proto.DUST_LIMIT && nftOutputSatoshis <= NftSellFtV2Proto.MAX_SATOSHIS);
+
+        bytes nftBackOut = Utils.buildOutput(NftProto.getNewNftScript(nftScript, nftScriptLen, sellerAddr), nftOutputSatoshis);
+        require(hash256(nftBackOut + restOutputs) == SigHash.hashOutputs(txPreimage));
+
+        int sigLen = len(sellerSig);
+        require(sigLen > 0 && sellerSig[sigLen - 1 :] == NftSellFtV2Proto.SIG_HASH_ALL_BYTE);
+        require(hash160(sellerPubKey) == sellerAddr);
+        require(checkSig(sellerSig, sellerPubKey));
+
+        require(Tx.checkPreimageSigHashType(txPreimage, ProtoHeader.SIG_HASH_ALL));
+    }
+
+    public function reclaimOrphan(
+        SigHashPreimage txPreimage,
+        PubKey sellerPubKey,
+        Sig sellerSig
+    ) {
+        // Seller-signed escape hatch for empty listings or mistakenly transferred wrong-ID / co-located assets.
+        // Enforces no nVersion or asset-version restriction at the listing layer (v10 assets still require v10).
+        bytes thisScript = SigHash.scriptCode(txPreimage);
+        int slen = len(thisScript);
+        require(NftSellFtV2Proto.checkDataLen(thisScript, slen));
+        require(NftSellFtV2Proto.checkProtoHeader(thisScript, slen));
+
+        bytes sellerAddr = NftSellFtV2Proto.getSellerAddr(thisScript, slen);
+        require(sellerAddr != ProtoHeader.NULL_ADDRESS);
+
+        int sigLen = len(sellerSig);
+        require(sigLen > 0 && sellerSig[sigLen - 1 :] == NftSellFtV2Proto.SIG_HASH_ALL_BYTE);
+        require(hash160(sellerPubKey) == sellerAddr);
+        require(checkSig(sellerSig, sellerPubKey));
+
+        require(Tx.checkPreimageSigHashType(txPreimage, ProtoHeader.SIG_HASH_ALL));
+    }
+}

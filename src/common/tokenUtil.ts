@@ -79,7 +79,11 @@ export let getLockingScriptFromPreimage = function (buf: Buffer) {
     let len = buf.slice(0, 4).readInt32LE(0)
     lockingScriptBuf = buf.slice(4, len + 4)
   } else if (n == 0xff) {
-    let len = Number(buf.slice(0, 8).readBigUInt64LE(0))
+    let lenBig = BigInt(0)
+    for (let i = 7; i >= 0; i--) {
+      lenBig = (lenBig << BigInt(8)) | BigInt(buf[i])
+    }
+    let len = Number(lenBig)
     lockingScriptBuf = buf.slice(8, len + 8)
   }
   return lockingScriptBuf

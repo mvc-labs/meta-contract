@@ -1,0 +1,297 @@
+import "nftProto.scrypt";
+import "../backtrace.scrypt";
+import "../txUtil.scrypt";
+
+/**
+ * NftGenesisV3 (MCP01 NFT v3 — C-1 Hardened + MAX_BATCH=10 Batch Minting + Zero Witness Malleability)
+ *
+ * Security & operational upgrades over legacy NftGenesis:
+ *   1. Zero constructor parameters: every collection shares one universal canonical
+ *      NFT_GENESIS_V3_CODE_HASH, which NftV3 cryptographically pins on-chain (eliminating
+ *      P2PKH-rooted sensibleID collection forgery and duplicate 1-of-1 nftID cloning).
+ *   2. On the 2nd mint hop (prevOutpoint == sensibleID), explicitly verifies that sensibleID (O0)
+ *      itself was a canonical initial NftGenesisV3(NULL_GENESIS_TXID, tokenIndex=0) UTXO,
+ *      eliminating P2PKH-rooted duplicate O1 cloning and prevGenesisTx* witness malleability.
+ *   3. Compiled against C-1 hardened txUtil.scrypt, enforces 0x41 (SIGHASH_ALL|FORKID) issuer
+ *      signature, pins every unused argument (including genesisTxInputProof.* on isFirst and
+ *      changeAddress == NULL_ADDRESS when changeSatoshis == 0) for zero 3rd-party txid malleability.
+ *   4. Dual entrypoints:
+ *      - `unlock`: mint 1 NFT (classic 1-per-tx flow)
+ *      - `unlockBatch`: mint 1..10 consecutive NFTs in one tx using a single `nftTemplateScript`
+ *        plus packed `receiverAddressArray` (20B * k) and `metaOutpointArray` (36B * k).
+ */
+contract NftGenesisV3 {
+
+    static function isEmptyInputProof(TxInputProof p) : bool {
+        return p.hashProof == b''
+            && p.txHash == b''
+            && p.outputIndexBytes == b''
+            && p.sequenceBytes == b'';
+    }
+
+    public function unlock(
+        SigHashPreimage txPreimage,
+        // issuer sig
+        PubKey pubKey,
+        Sig sig,
+        // genesisTx input proof
+        bytes genesisTxHeader,
+        int prevInputIndex,
+        TxInputProof genesisTxInputProof,
+        // prev genesis tx output proof
+        bytes prevGenesisTxHeader,
+        bytes prevTxOutputHashProof,
+        bytes prevTxOutputSatoshiBytes,
+        int prevBatchCount,
+        // output
+        bytes nftScript,
+        int genesisSatoshis,
+        int nftSatoshis,
+        Ripemd160 changeAddress,
+        int changeSatoshis,
+        bytes opReturnScript) {
+
+        require(Utils.fromLEUnsigned(SigHash.nVersion(txPreimage)) == ProtoHeader.TX_VERSION);
+
+        bytes genesisScript = SigHash.scriptCode(txPreimage);
+        int genesisScriptLen = len(genesisScript);
+        require(NftProto.checkDataLenStrict(genesisScript, genesisScriptLen));
+        require(NftProto.checkProtoHeader(genesisScript, genesisScriptLen));
+        require(NftProto.getGenesisHash(genesisScript, genesisScriptLen) == ProtoHeader.NULL_ADDRESS);
+
+        bytes sensibleID = NftProto.getGenesisTxid(genesisScript, genesisScriptLen);
+        int totalSupply = NftProto.getTotalSupply(genesisScript, genesisScriptLen);
+        int tokenIndex = NftProto.getTokenIndex(genesisScript, genesisScriptLen);
+        require(totalSupply > 0 && tokenIndex < totalSupply);
+
+        bytes thisOutpoint = SigHash.outpoint(txPreimage);
+        bool isFirst = false;
+        if (sensibleID == ProtoHeader.NULL_GENESIS_TXID) {
+            isFirst = true;
+            require(tokenIndex == 0);
+            require(prevBatchCount == 0);
+            sensibleID = thisOutpoint;
+        }
+
+        if (!isFirst) {
+            require(prevInputIndex >= 0);
+            require(prevBatchCount >= 1 && prevBatchCount <= NftProto.MAX_BATCH);
+            require(tokenIndex >= prevBatchCount);
+            bytes prevGenesisScript = NftProto.getNewGenesisScript(genesisScript, genesisScriptLen, sensibleID, tokenIndex - prevBatchCount);
+            TxOutputProof prevGenesisTxProof = { prevGenesisTxHeader, prevTxOutputHashProof, prevTxOutputSatoshiBytes, sha256(prevGenesisScript) };
+            Backtrace.verify(thisOutpoint, genesisTxHeader, prevInputIndex, prevGenesisTxProof, sensibleID, genesisTxInputProof);
+            if (genesisTxInputProof.txHash + genesisTxInputProof.outputIndexBytes == sensibleID) {
+                require(prevBatchCount == tokenIndex);
+                // Prove sensibleID (O0) itself was the exact initial NftGenesisV3(NULL_GENESIS_TXID, tokenIndex=0).
+                bytes initGenesisScript = NftProto.getNewGenesisScript(genesisScript, genesisScriptLen, ProtoHeader.NULL_GENESIS_TXID, 0);
+                TxOutputProof initGenesisProof = { prevGenesisTxHeader, prevTxOutputHashProof, prevTxOutputSatoshiBytes, sha256(initGenesisScript) };
+                TxUtil.verifyTxOutput(initGenesisProof, sensibleID);
+            }
+        }
+        else {
+            require(prevInputIndex == 0);
+            require(genesisTxHeader == b'');
+            require(isEmptyInputProof(genesisTxInputProof));
+            require(prevGenesisTxHeader == b'');
+            require(prevTxOutputHashProof == b'');
+            require(prevTxOutputSatoshiBytes == b'');
+        }
+
+        // Validate minted NFT script tail invariants
+        int nftScriptLen = len(nftScript);
+        require(NftProto.checkDataLenStrict(nftScript, nftScriptLen));
+        require(NftProto.checkProtoHeader(nftScript, nftScriptLen));
+        require(NftProto.getGenesisTxid(nftScript, nftScriptLen) == sensibleID);
+        require(NftProto.getTokenIndex(nftScript, nftScriptLen) == tokenIndex);
+        require(NftProto.getTotalSupply(nftScript, nftScriptLen) == totalSupply);
+        require(NftProto.getNftAddress(nftScript, nftScriptLen) != NftProto.BURN_ADDRESS);
+
+        bytes genesisScriptTmp = NftProto.getNewGenesisScript(genesisScript, genesisScriptLen, sensibleID, 0);
+        bytes genesisHash = hash160(genesisScriptTmp);
+        require(NftProto.getGenesisHash(nftScript, nftScriptLen) == genesisHash);
+
+        // Build outputs
+        bytes genesisOutput = b'';
+        if (tokenIndex != totalSupply - 1) {
+            require(genesisSatoshis > 0 && genesisSatoshis <= NftProto.MAX_SATOSHIS);
+            bytes newGenesisScript = NftProto.getNewGenesisScript(genesisScript, genesisScriptLen, sensibleID, tokenIndex + 1);
+            genesisOutput = Utils.buildOutput(newGenesisScript, genesisSatoshis);
+        }
+        else {
+            require(genesisSatoshis == 0);
+        }
+
+        require(nftSatoshis > 0 && nftSatoshis <= NftProto.MAX_SATOSHIS);
+        bytes nftOutput = Utils.buildOutput(nftScript, nftSatoshis);
+
+        bytes opReturnOutput = b'';
+        if (len(opReturnScript) > 0) {
+            require(len(opReturnScript) >= 2 && opReturnScript[: 2] == b'006a');
+            opReturnOutput = Utils.buildOutput(opReturnScript, 0);
+        }
+
+        require(changeSatoshis >= 0 && changeSatoshis <= NftProto.MAX_SATOSHIS);
+        if (changeSatoshis == 0) {
+            require(changeAddress == Ripemd160(ProtoHeader.NULL_ADDRESS));
+        }
+        else {
+            require(changeAddress != Ripemd160(ProtoHeader.NULL_ADDRESS));
+        }
+        bytes changeOutput = TxUtil.genMvcOutput(changeSatoshis, changeAddress);
+
+        bytes hashOutput = hash256(genesisOutput + nftOutput + opReturnOutput + changeOutput);
+        require(hashOutput == SigHash.hashOutputs(txPreimage));
+
+        // Verify issuer signature (enforce 0x41 = SIGHASH_ALL | FORKID)
+        bytes senderAddress = NftProto.getNftAddress(genesisScript, genesisScriptLen);
+        require(senderAddress != NftProto.BURN_ADDRESS);
+        require(senderAddress == hash160(pubKey));
+        int sigLen = len(sig);
+        require(sigLen > 0 && sig[sigLen - 1 :] == NftProto.SIG_HASH_ALL_BYTE);
+        require(checkSig(sig, pubKey));
+
+        require(Tx.checkPreimageSigHashType(txPreimage, ProtoHeader.SIG_HASH_ALL));
+    }
+
+    public function unlockBatch(
+        SigHashPreimage txPreimage,
+        // issuer sig
+        PubKey pubKey,
+        Sig sig,
+        // genesisTx input proof
+        bytes genesisTxHeader,
+        int prevInputIndex,
+        TxInputProof genesisTxInputProof,
+        // prev genesis tx output proof
+        bytes prevGenesisTxHeader,
+        bytes prevTxOutputHashProof,
+        bytes prevTxOutputSatoshiBytes,
+        int prevBatchCount,
+        // batch mint data
+        bytes nftTemplateScript,
+        int batchCount,
+        bytes receiverAddressArray,
+        bytes metaOutpointArray,
+        int genesisSatoshis,
+        int nftSatoshis,
+        Ripemd160 changeAddress,
+        int changeSatoshis,
+        bytes opReturnScript) {
+
+        require(Utils.fromLEUnsigned(SigHash.nVersion(txPreimage)) == ProtoHeader.TX_VERSION);
+
+        bytes genesisScript = SigHash.scriptCode(txPreimage);
+        int genesisScriptLen = len(genesisScript);
+        require(NftProto.checkDataLenStrict(genesisScript, genesisScriptLen));
+        require(NftProto.checkProtoHeader(genesisScript, genesisScriptLen));
+        require(NftProto.getGenesisHash(genesisScript, genesisScriptLen) == ProtoHeader.NULL_ADDRESS);
+
+        bytes sensibleID = NftProto.getGenesisTxid(genesisScript, genesisScriptLen);
+        int totalSupply = NftProto.getTotalSupply(genesisScript, genesisScriptLen);
+        int tokenIndex = NftProto.getTokenIndex(genesisScript, genesisScriptLen);
+        require(batchCount >= 1 && batchCount <= NftProto.MAX_BATCH);
+        require(totalSupply > 0 && tokenIndex + batchCount <= totalSupply);
+        require(len(receiverAddressArray) == batchCount * ProtoHeader.ADDRESS_LEN);
+        require(len(metaOutpointArray) == batchCount * NftProto.META_OUTPOINT_LEN);
+
+        bytes thisOutpoint = SigHash.outpoint(txPreimage);
+        bool isFirst = false;
+        if (sensibleID == ProtoHeader.NULL_GENESIS_TXID) {
+            isFirst = true;
+            require(tokenIndex == 0);
+            require(prevBatchCount == 0);
+            sensibleID = thisOutpoint;
+        }
+
+        if (!isFirst) {
+            require(prevInputIndex >= 0);
+            require(prevBatchCount >= 1 && prevBatchCount <= NftProto.MAX_BATCH);
+            require(tokenIndex >= prevBatchCount);
+            bytes prevGenesisScript = NftProto.getNewGenesisScript(genesisScript, genesisScriptLen, sensibleID, tokenIndex - prevBatchCount);
+            TxOutputProof prevGenesisTxProof = { prevGenesisTxHeader, prevTxOutputHashProof, prevTxOutputSatoshiBytes, sha256(prevGenesisScript) };
+            Backtrace.verify(thisOutpoint, genesisTxHeader, prevInputIndex, prevGenesisTxProof, sensibleID, genesisTxInputProof);
+            if (genesisTxInputProof.txHash + genesisTxInputProof.outputIndexBytes == sensibleID) {
+                require(prevBatchCount == tokenIndex);
+                // Prove sensibleID (O0) itself was the exact initial NftGenesisV3(NULL_GENESIS_TXID, tokenIndex=0).
+                bytes initGenesisScript = NftProto.getNewGenesisScript(genesisScript, genesisScriptLen, ProtoHeader.NULL_GENESIS_TXID, 0);
+                TxOutputProof initGenesisProof = { prevGenesisTxHeader, prevTxOutputHashProof, prevTxOutputSatoshiBytes, sha256(initGenesisScript) };
+                TxUtil.verifyTxOutput(initGenesisProof, sensibleID);
+            }
+        }
+        else {
+            require(prevInputIndex == 0);
+            require(genesisTxHeader == b'');
+            require(isEmptyInputProof(genesisTxInputProof));
+            require(prevGenesisTxHeader == b'');
+            require(prevTxOutputHashProof == b'');
+            require(prevTxOutputSatoshiBytes == b'');
+        }
+
+        // Validate base NFT template once outside the loop and pin it to item 0 to prevent witness malleability
+        int tplLen = len(nftTemplateScript);
+        require(NftProto.checkDataLenStrict(nftTemplateScript, tplLen));
+        require(NftProto.checkProtoHeader(nftTemplateScript, tplLen));
+        require(NftProto.getGenesisTxid(nftTemplateScript, tplLen) == sensibleID);
+        require(NftProto.getTotalSupply(nftTemplateScript, tplLen) == totalSupply);
+        require(NftProto.getTokenIndex(nftTemplateScript, tplLen) == tokenIndex);
+        require(NftProto.getNftAddress(nftTemplateScript, tplLen) == receiverAddressArray[: ProtoHeader.ADDRESS_LEN]);
+        require(nftTemplateScript[tplLen - NftProto.META_OUTPOINT_OFFSET : tplLen - NftProto.NFT_ADDRESS_OFFSET] == metaOutpointArray[: NftProto.META_OUTPOINT_LEN]);
+
+        bytes genesisScriptTmp = NftProto.getNewGenesisScript(genesisScript, genesisScriptLen, sensibleID, 0);
+        bytes genesisHash = hash160(genesisScriptTmp);
+        require(NftProto.getGenesisHash(nftTemplateScript, tplLen) == genesisHash);
+
+        // Build continuation genesis output (if supply remains)
+        bytes genesisOutput = b'';
+        int nextIndex = tokenIndex + batchCount;
+        if (nextIndex < totalSupply) {
+            require(genesisSatoshis > 0 && genesisSatoshis <= NftProto.MAX_SATOSHIS);
+            bytes newGenesisScript = NftProto.getNewGenesisScript(genesisScript, genesisScriptLen, sensibleID, nextIndex);
+            genesisOutput = Utils.buildOutput(newGenesisScript, genesisSatoshis);
+        }
+        else {
+            require(genesisSatoshis == 0);
+        }
+
+        // Build batchCount consecutive NFT outputs
+        require(nftSatoshis > 0 && nftSatoshis <= NftProto.MAX_SATOSHIS);
+        bytes nftOutputs = b'';
+        loop (NftProto.MAX_BATCH) : i {
+            if (i < batchCount) {
+                bytes addr = receiverAddressArray[i * ProtoHeader.ADDRESS_LEN : (i + 1) * ProtoHeader.ADDRESS_LEN];
+                require(addr != NftProto.BURN_ADDRESS);
+                bytes metaOutpoint = metaOutpointArray[i * NftProto.META_OUTPOINT_LEN : (i + 1) * NftProto.META_OUTPOINT_LEN];
+                bytes itemScript = NftProto.getNewNftScriptFull(nftTemplateScript, tplLen, metaOutpoint, addr, tokenIndex + i);
+                nftOutputs += Utils.buildOutput(itemScript, nftSatoshis);
+            }
+        }
+
+        bytes opReturnOutput = b'';
+        if (len(opReturnScript) > 0) {
+            require(len(opReturnScript) >= 2 && opReturnScript[: 2] == b'006a');
+            opReturnOutput = Utils.buildOutput(opReturnScript, 0);
+        }
+
+        require(changeSatoshis >= 0 && changeSatoshis <= NftProto.MAX_SATOSHIS);
+        if (changeSatoshis == 0) {
+            require(changeAddress == Ripemd160(ProtoHeader.NULL_ADDRESS));
+        }
+        else {
+            require(changeAddress != Ripemd160(ProtoHeader.NULL_ADDRESS));
+        }
+        bytes changeOutput = TxUtil.genMvcOutput(changeSatoshis, changeAddress);
+
+        bytes hashOutput = hash256(genesisOutput + nftOutputs + opReturnOutput + changeOutput);
+        require(hashOutput == SigHash.hashOutputs(txPreimage));
+
+        // Verify issuer signature (enforce 0x41 = SIGHASH_ALL | FORKID)
+        bytes senderAddress = NftProto.getNftAddress(genesisScript, genesisScriptLen);
+        require(senderAddress != NftProto.BURN_ADDRESS);
+        require(senderAddress == hash160(pubKey));
+        int sigLen = len(sig);
+        require(sigLen > 0 && sig[sigLen - 1 :] == NftProto.SIG_HASH_ALL_BYTE);
+        require(checkSig(sig, pubKey));
+
+        require(Tx.checkPreimageSigHashType(txPreimage, ProtoHeader.SIG_HASH_ALL));
+    }
+}

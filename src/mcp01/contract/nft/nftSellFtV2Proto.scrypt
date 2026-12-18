@@ -1,0 +1,113 @@
+import "../protoheader.scrypt";
+
+/**
+ * NftSellFtV2Proto - Fixed 199-byte OP_RETURN data tail for NftSellForTokenV2.
+ *
+ * PROTO_TYPE = 108 (0x6c), PROTO_VERSION = 1.
+ * Zero-constructor design: all listing terms live in this tail so every MCP01 NFT-for-FT
+ * listing shares a single constant scriptCodeHash for zero-trust indexer discovery.
+ *
+ * Layout from end of script (all numeric fields are unsigned little-endian):
+ *   <scriptCode (ends with OP_RETURN 0x6a)>
+ *   + <0x4c 0xc5 (2B)>
+ *   + <salt(8B)> + <feeAmount(8B)> + <feeAddr(20B)> + <tokenAmount(8B)>
+ *   + <tokenCodeHash(20B)> + <tokenID(20B)> + <sellerAddr(20B)>
+ *   + <tokenIndex(8B)> + <nftGenesis(20B)> + <nftID(20B)> + <nftCodeHash(20B)>
+ *   + <protoVersion(4B)=1> + <protoType(4B)=108> + <protoFlag(12B)="metacontract">
+ *   + <dataLenField(4B)=194> + <dataVersion(1B)=0xff>
+ */
+library NftSellFtV2Proto {
+
+    static const int PROTO_TYPE = 108;
+    static const int PROTO_VERSION = 1;
+
+    static const int DUST_LIMIT = 546;
+    static const int MAX_SATOSHIS = 2100000000000000;
+    static const int MAX_UINT64 = 18446744073709551615;
+    static const bytes SIG_HASH_ALL_BYTE = b'41';
+    // Expected trailing 5 bytes: dataLenField(4B LE = 194 = 0xc2) + dataVersion(1B = 0xff).
+    static const bytes DATA_TAIL = b'c2000000ff';
+
+    static const int SALT_LEN = 8;
+    // OP_PUSHDATA1 (0x4c) + payload_len (0xc5 = 197)
+    static const int OP_PUSH_LEN = 2;
+
+    static const int NFT_CODE_HASH_OFFSET = ProtoHeader.PROTO_HEADER_OFFSET + ProtoHeader.HASH_LEN;    // 25 + 20 = 45
+    static const int NFT_ID_OFFSET = NFT_CODE_HASH_OFFSET + ProtoHeader.UNIQUE_ID_LEN;                 // 65
+    static const int NFT_GENESIS_OFFSET = NFT_ID_OFFSET + ProtoHeader.HASH_LEN;                        // 85
+    static const int TOKEN_INDEX_OFFSET = NFT_GENESIS_OFFSET + ProtoHeader.AMOUNT_LEN;                 // 93
+    static const int SELLER_ADDR_OFFSET = TOKEN_INDEX_OFFSET + ProtoHeader.ADDRESS_LEN;                // 113
+    static const int TOKEN_ID_OFFSET = SELLER_ADDR_OFFSET + ProtoHeader.UNIQUE_ID_LEN;                 // 133
+    static const int TOKEN_CODE_HASH_OFFSET = TOKEN_ID_OFFSET + ProtoHeader.HASH_LEN;                  // 153
+    static const int TOKEN_AMOUNT_OFFSET = TOKEN_CODE_HASH_OFFSET + ProtoHeader.AMOUNT_LEN;            // 161
+    static const int FEE_ADDR_OFFSET = TOKEN_AMOUNT_OFFSET + ProtoHeader.ADDRESS_LEN;                  // 181
+    static const int FEE_AMOUNT_OFFSET = FEE_ADDR_OFFSET + ProtoHeader.AMOUNT_LEN;                     // 189
+    static const int SALT_OFFSET = FEE_AMOUNT_OFFSET + SALT_LEN;                                       // 197
+
+    static const int DATA_LEN = SALT_OFFSET + OP_PUSH_LEN;                                             // 199
+
+    static function checkDataLen(bytes script, int slen) : bool {
+        return slen > DATA_LEN + 1
+            && script[slen - DATA_LEN - 1 : slen - DATA_LEN] == b'6a'
+            && script[slen - DATA_LEN : slen - DATA_LEN + 1] == b'4c'
+            && Utils.fromLEUnsigned(script[slen - DATA_LEN + 1 : slen - DATA_LEN + 2]) == DATA_LEN - OP_PUSH_LEN
+            && script[slen - ProtoHeader.DATA_VERSION_LEN :] == DATA_TAIL;
+    }
+
+    static function checkProtoHeader(bytes script, int slen) : bool {
+        // protoVersion=1 (01000000) + protoType=108 (6c000000) + "metacontract"
+        return script[slen - ProtoHeader.PROTO_HEADER_OFFSET : slen - ProtoHeader.PROTO_HEADER_OFFSET + ProtoHeader.HEADER_LEN] == b'010000006c000000' + ProtoHeader.PROTO_FLAG;
+    }
+
+    static function getNftCodeHash(bytes script, int slen) : bytes {
+        return script[slen - NFT_CODE_HASH_OFFSET : slen - ProtoHeader.PROTO_HEADER_OFFSET];
+    }
+
+    static function getNftID(bytes script, int slen) : bytes {
+        return script[slen - NFT_ID_OFFSET : slen - NFT_CODE_HASH_OFFSET];
+    }
+
+    static function getNftGenesis(bytes script, int slen) : bytes {
+        return script[slen - NFT_GENESIS_OFFSET : slen - NFT_ID_OFFSET];
+    }
+
+    static function getTokenIndex(bytes script, int slen) : int {
+        return Utils.fromLEUnsigned(script[slen - TOKEN_INDEX_OFFSET : slen - NFT_GENESIS_OFFSET]);
+    }
+
+    static function getSellerAddr(bytes script, int slen) : bytes {
+        return script[slen - SELLER_ADDR_OFFSET : slen - TOKEN_INDEX_OFFSET];
+    }
+
+    static function getTokenID(bytes script, int slen) : bytes {
+        return script[slen - TOKEN_ID_OFFSET : slen - SELLER_ADDR_OFFSET];
+    }
+
+    static function getTokenCodeHash(bytes script, int slen) : bytes {
+        return script[slen - TOKEN_CODE_HASH_OFFSET : slen - TOKEN_ID_OFFSET];
+    }
+
+    static function getTokenAmount(bytes script, int slen) : int {
+        return Utils.fromLEUnsigned(script[slen - TOKEN_AMOUNT_OFFSET : slen - TOKEN_CODE_HASH_OFFSET]);
+    }
+
+    static function getFeeAddr(bytes script, int slen) : bytes {
+        return script[slen - FEE_ADDR_OFFSET : slen - TOKEN_AMOUNT_OFFSET];
+    }
+
+    static function getFeeAmount(bytes script, int slen) : int {
+        return Utils.fromLEUnsigned(script[slen - FEE_AMOUNT_OFFSET : slen - FEE_ADDR_OFFSET]);
+    }
+
+    static function getSalt(bytes script, int slen) : bytes {
+        return script[slen - SALT_OFFSET : slen - FEE_AMOUNT_OFFSET];
+    }
+
+    static function getScriptCode(bytes script, int slen) : bytes {
+        return script[: slen - DATA_LEN];
+    }
+
+    static function getScriptCodeHash(bytes script, int slen) : bytes {
+        return hash160(getScriptCode(script, slen));
+    }
+}

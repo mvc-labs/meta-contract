@@ -5,6 +5,7 @@ import { CONTRACT_TYPE, sighashType } from '../common/utils'
 import { ContractAdapter } from '../common/ContractAdapter'
 import { DustCalculator } from '../common/DustCalculator'
 import { NftGenesisFactory } from '../mcp01/contract-factory/nftGenesis'
+import { ContractUtil as NftContractUtil } from '../mcp01/contractUtil'
 import { TokenGenesisFactory } from '../mcp02/contract-factory/tokenGenesis'
 import * as nftProto from '../mcp01/contract-proto/nft.proto'
 import * as ftProto from '../mcp02/contract-proto/token.proto'
@@ -173,17 +174,48 @@ export async function getLatestGenesisInfo({
   api,
   address,
   type,
+  version,
 }: {
   sensibleId: string
   api: Api
   address: Address
   type: string
+  version?: number
 }) {
-  const factory = type === 'nft' ? NftGenesisFactory : TokenGenesisFactory
-  const proto = type === 'nft' ? nftProto : ftProto
-  let genesisContract = factory.createContract()
-
+  const isNft = type === 'nft'
+  const proto = isNft ? nftProto : ftProto
   let { genesisTxId, genesisOutputIndex } = parseSensibleId(sensibleId)
+
+  let firstGenesisTxHex = await api.getRawTxData(genesisTxId)
+  let firstGenesisTx = new Transaction(firstGenesisTxHex)
+  let firstGenesisOutput = firstGenesisTx.outputs[genesisOutputIndex]
+  if (!firstGenesisOutput) {
+    throw new CodeError(ErrCode.EC_INVALID_ARGUMENT, `Invalid genesis output ${genesisTxId}:${genesisOutputIndex}`)
+  }
+
+  let resolvedVersion = version
+  if (isNft) {
+    const firstGenesisCodeHash = nftProto.getQueryCodehash(firstGenesisOutput.script.toBuffer())
+    if (firstGenesisCodeHash !== NftContractUtil.tokenGenesisCodeHashV3) {
+      throw new CodeError(
+        ErrCode.EC_INVALID_ARGUMENT,
+        `Legacy MCP01 NFT genesis UTXO (${firstGenesisCodeHash}) is retired; minting is restricted to NFT v3 (${NftContractUtil.tokenGenesisCodeHashV3}).`
+      )
+    }
+    if (version !== undefined && version !== 3) {
+      throw new CodeError(
+        ErrCode.EC_INVALID_ARGUMENT,
+        `Legacy MCP01 NFT v1/v2 minting is retired. Only NFT v3 (version = 3) is allowed.`
+      )
+    }
+    resolvedVersion = 3
+  } else if (resolvedVersion === undefined) {
+    resolvedVersion = 2
+  }
+
+  const factory = isNft ? NftGenesisFactory : TokenGenesisFactory
+  let genesisContract = factory.createContract(resolvedVersion)
+
   let genesisUtxo = await getLatestGenesisUtxo(
     proto,
     genesisContract.getCodeHash(),
@@ -191,30 +223,80 @@ export async function getLatestGenesisInfo({
     genesisOutputIndex,
     api,
     address,
-    type
+    type,
+    firstGenesisTx
   )
 
   if (!genesisUtxo) {
     throw new CodeError(ErrCode.EC_FIXED_TOKEN_SUPPLY, 'token supply is fixed')
   }
-  let txHex = await api.getRawTxData(genesisUtxo.txId)
+  let txHex =
+    genesisUtxo.txId === genesisTxId ? firstGenesisTxHex : await api.getRawTxData(genesisUtxo.txId)
   const tx = new Transaction(txHex)
-  let preTxId = tx.inputs[0].prevTxId.toString('hex')
-  let preOutputIndex = tx.inputs[0].outputIndex
-  let preTxHex = await api.getRawTxData(preTxId)
-  genesisUtxo.satotxInfo = {
-    txId: genesisUtxo.txId,
-    outputIndex: genesisUtxo.outputIndex,
-    txHex,
-    preTxId,
-    preOutputIndex,
-    preTxHex,
-  }
 
   let output = tx.outputs[genesisUtxo.outputIndex]
   genesisUtxo.satoshis = output.satoshis
   genesisUtxo.lockingScript = output.script
   genesisContract.setFormatedDataPartFromLockingScript(genesisUtxo.lockingScript)
+
+  if (isNft && resolvedVersion === 3 && genesisContract.isFirstGenesis()) {
+    genesisUtxo.satotxInfo = {
+      txId: genesisUtxo.txId,
+      outputIndex: genesisUtxo.outputIndex,
+      txHex,
+      preTxId: '',
+      preOutputIndex: 0,
+      preTxHex: '',
+      prevInputIndex: 0,
+      prevBatchCount: 0,
+    }
+  } else {
+    let prevInputIndex = 0
+    let preTxId = tx.inputs[prevInputIndex].prevTxId.toString('hex')
+    let preOutputIndex = tx.inputs[prevInputIndex].outputIndex
+    let preTxHex = await api.getRawTxData(preTxId)
+    let prevBatchCount = 0
+
+    if (isNft && resolvedVersion === 3) {
+      let preTx = new Transaction(preTxHex)
+      let preOutScript = preTx.outputs[preOutputIndex] && preTx.outputs[preOutputIndex].script
+      if (!preOutScript || nftProto.getQueryCodehash(preOutScript.toBuffer()) !== NftContractUtil.tokenGenesisCodeHashV3) {
+        for (let i = 1; i < tx.inputs.length; i++) {
+          const candTxId = tx.inputs[i].prevTxId.toString('hex')
+          const candVout = tx.inputs[i].outputIndex
+          const candHex = await api.getRawTxData(candTxId)
+          const candTx = new Transaction(candHex)
+          const candScript = candTx.outputs[candVout] && candTx.outputs[candVout].script
+          if (candScript && nftProto.getQueryCodehash(candScript.toBuffer()) === NftContractUtil.tokenGenesisCodeHashV3) {
+            prevInputIndex = i
+            preTxId = candTxId
+            preOutputIndex = candVout
+            preTxHex = candHex
+            preTx = candTx
+            preOutScript = candScript
+            break
+          }
+        }
+      }
+      if (!preOutScript || nftProto.getQueryCodehash(preOutScript.toBuffer()) !== NftContractUtil.tokenGenesisCodeHashV3) {
+        throw new CodeError(ErrCode.EC_INNER_ERROR, 'Failed to locate parent NftGenesisV3 input')
+      }
+      const curTokenIndex = nftProto.getTokenIndex(output.script.toBuffer())
+      const prevTokenIndex = nftProto.getTokenIndex(preOutScript.toBuffer())
+      prevBatchCount = Number(curTokenIndex.sub(prevTokenIndex).toString(10))
+    }
+
+    genesisUtxo.satotxInfo = {
+      txId: genesisUtxo.txId,
+      outputIndex: genesisUtxo.outputIndex,
+      txHex,
+      preTxId,
+      preOutputIndex,
+      preTxHex,
+      prevInputIndex,
+      prevBatchCount,
+    }
+  }
 
   return {
     genesisContract,
@@ -231,12 +313,13 @@ async function getLatestGenesisUtxo(
   genesisOutputIndex: number,
   api: Api,
   address: Address,
-  type: string
+  type: string,
+  preloadedGenesisTx?: Transaction
 ): Promise<any> {
   // 使用创世txid从接口获取该创世tx内容
   let unspent: any
-  let latestGenesisTxHex = await api.getRawTxData(genesisTxId)
-  let latestGenesisTx = new Transaction(latestGenesisTxHex)
+  let latestGenesisTx =
+    preloadedGenesisTx || new Transaction(await api.getRawTxData(genesisTxId))
 
   // 重新构建该创世脚本
   let scriptBuffer = latestGenesisTx.outputs[genesisOutputIndex].script.toBuffer()

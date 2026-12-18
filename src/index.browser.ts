@@ -22,8 +22,40 @@ export { OutputType, TxDecoder } from './tx-decoder'
 export { TxComposer } from './tx-composer'
 export { Wallet } from './wallet'
 
-import { NftManager } from './mcp01'
+import {
+  NftManager,
+  ContractUtil as NftContractUtil,
+  FROZEN_NFT_V3_CODEHASHES,
+  determineNftCodehashVersion,
+} from './mcp01'
+import {
+  NftMarketV2Sdk,
+  NftSellSpaceV2Proto,
+  NftSellFtV2Proto,
+  TokenBuyNftV2Proto,
+  MarketV2Common,
+  MarketV2Artifacts,
+} from './mcp01/market-v2'
 import { FtManager, ContractUtil as FtContractUtil, determineCodehashVersion } from './mcp02'
+import { FROZEN_FT_V3_CODEHASHES } from './mcp02/contractUtil'
+
 const SensibleNFT = NftManager
 const SensibleFT = FtManager
-export { SensibleNFT, SensibleFT, NftManager, FtManager, FtContractUtil, determineCodehashVersion }
+export {
+  SensibleNFT,
+  SensibleFT,
+  NftManager,
+  FtManager,
+  NftContractUtil,
+  FtContractUtil,
+  FROZEN_NFT_V3_CODEHASHES,
+  FROZEN_FT_V3_CODEHASHES,
+  determineNftCodehashVersion,
+  determineCodehashVersion,
+  NftMarketV2Sdk,
+  NftSellSpaceV2Proto,
+  NftSellFtV2Proto,
+  TokenBuyNftV2Proto,
+  MarketV2Common,
+  MarketV2Artifacts,
+}

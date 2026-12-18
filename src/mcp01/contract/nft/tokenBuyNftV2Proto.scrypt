@@ -1,0 +1,105 @@
+import "../protoheader.scrypt";
+
+/**
+ * TokenBuyNftV2Proto - Fixed 239-byte OP_RETURN data tail for TokenBuyForNftV2.
+ *
+ * PROTO_TYPE = 109 (0x6d), PROTO_VERSION = 1.
+ * Zero-constructor design: all escrow terms live in this tail so every buyer FT escrow UTXO
+ * shares one constant scriptCodeHash for zero-trust indexer & wallet recovery discovery,
+ * while salt + listingOutpoint + nftOutpoint guarantee globally unique hash160(thisScript).
+ *
+ * Layout from end of script (all numeric fields are unsigned little-endian):
+ *   <scriptCode (ends with OP_RETURN 0x6a)>
+ *   + <0x4c 0xed (2B)>
+ *   + <salt(8B)> + <buyerAddr(20B)> + <sellerAddr(20B)> + <feeAddr(20B)>
+ *   + <tokenCodeHash(20B)> + <tokenID(20B)>
+ *   + <listingOutpoint(36B)> + <nftOutpoint(36B)> + <expectedHashOutputs(32B)>
+ *   + <protoVersion(4B)=1> + <protoType(4B)=109> + <protoFlag(12B)="metacontract">
+ *   + <dataLenField(4B)=234> + <dataVersion(1B)=0xff>
+ */
+library TokenBuyNftV2Proto {
+
+    static const int PROTO_TYPE = 109;
+    static const int PROTO_VERSION = 1;
+
+    static const int DUST_LIMIT = 546;
+    static const int MAX_SATOSHIS = 2100000000000000;
+    static const int MAX_UINT64 = 18446744073709551615;
+    static const bytes SIG_HASH_ALL_BYTE = b'41';
+    // Expected trailing 5 bytes: dataLenField(4B LE = 234 = 0xea) + dataVersion(1B = 0xff).
+    static const bytes DATA_TAIL = b'ea000000ff';
+
+    static const int SALT_LEN = 8;
+    static const int OUTPOINT_LEN = 36;
+    // OP_PUSHDATA1 (0x4c) + payload_len (0xed = 237)
+    static const int OP_PUSH_LEN = 2;
+
+    static const int EXPECTED_HASH_OUTPUTS_OFFSET = ProtoHeader.PROTO_HEADER_OFFSET + ProtoHeader.TX_HASH_LEN; // 25 + 32 = 57
+    static const int NFT_OUTPOINT_OFFSET = EXPECTED_HASH_OUTPUTS_OFFSET + OUTPOINT_LEN;                         // 93
+    static const int LISTING_OUTPOINT_OFFSET = NFT_OUTPOINT_OFFSET + OUTPOINT_LEN;                              // 129
+    static const int TOKEN_ID_OFFSET = LISTING_OUTPOINT_OFFSET + ProtoHeader.UNIQUE_ID_LEN;                     // 149
+    static const int TOKEN_CODE_HASH_OFFSET = TOKEN_ID_OFFSET + ProtoHeader.HASH_LEN;                           // 169
+    static const int FEE_ADDR_OFFSET = TOKEN_CODE_HASH_OFFSET + ProtoHeader.ADDRESS_LEN;                        // 189
+    static const int SELLER_ADDR_OFFSET = FEE_ADDR_OFFSET + ProtoHeader.ADDRESS_LEN;                            // 209
+    static const int BUYER_ADDR_OFFSET = SELLER_ADDR_OFFSET + ProtoHeader.ADDRESS_LEN;                          // 229
+    static const int SALT_OFFSET = BUYER_ADDR_OFFSET + SALT_LEN;                                                // 237
+
+    static const int DATA_LEN = SALT_OFFSET + OP_PUSH_LEN;                                                      // 239
+
+    static function checkDataLen(bytes script, int slen) : bool {
+        return slen > DATA_LEN + 1
+            && script[slen - DATA_LEN - 1 : slen - DATA_LEN] == b'6a'
+            && script[slen - DATA_LEN : slen - DATA_LEN + 1] == b'4c'
+            && Utils.fromLEUnsigned(script[slen - DATA_LEN + 1 : slen - DATA_LEN + 2]) == DATA_LEN - OP_PUSH_LEN
+            && script[slen - ProtoHeader.DATA_VERSION_LEN :] == DATA_TAIL;
+    }
+
+    static function checkProtoHeader(bytes script, int slen) : bool {
+        // protoVersion=1 (01000000) + protoType=109 (6d000000) + "metacontract"
+        return script[slen - ProtoHeader.PROTO_HEADER_OFFSET : slen - ProtoHeader.PROTO_HEADER_OFFSET + ProtoHeader.HEADER_LEN] == b'010000006d000000' + ProtoHeader.PROTO_FLAG;
+    }
+
+    static function getExpectedHashOutputs(bytes script, int slen) : bytes {
+        return script[slen - EXPECTED_HASH_OUTPUTS_OFFSET : slen - ProtoHeader.PROTO_HEADER_OFFSET];
+    }
+
+    static function getNftOutpoint(bytes script, int slen) : bytes {
+        return script[slen - NFT_OUTPOINT_OFFSET : slen - EXPECTED_HASH_OUTPUTS_OFFSET];
+    }
+
+    static function getListingOutpoint(bytes script, int slen) : bytes {
+        return script[slen - LISTING_OUTPOINT_OFFSET : slen - NFT_OUTPOINT_OFFSET];
+    }
+
+    static function getTokenID(bytes script, int slen) : bytes {
+        return script[slen - TOKEN_ID_OFFSET : slen - LISTING_OUTPOINT_OFFSET];
+    }
+
+    static function getTokenCodeHash(bytes script, int slen) : bytes {
+        return script[slen - TOKEN_CODE_HASH_OFFSET : slen - TOKEN_ID_OFFSET];
+    }
+
+    static function getFeeAddr(bytes script, int slen) : bytes {
+        return script[slen - FEE_ADDR_OFFSET : slen - TOKEN_CODE_HASH_OFFSET];
+    }
+
+    static function getSellerAddr(bytes script, int slen) : bytes {
+        return script[slen - SELLER_ADDR_OFFSET : slen - FEE_ADDR_OFFSET];
+    }
+
+    static function getBuyerAddr(bytes script, int slen) : bytes {
+        return script[slen - BUYER_ADDR_OFFSET : slen - SELLER_ADDR_OFFSET];
+    }
+
+    static function getSalt(bytes script, int slen) : bytes {
+        return script[slen - SALT_OFFSET : slen - BUYER_ADDR_OFFSET];
+    }
+
+    static function getScriptCode(bytes script, int slen) : bytes {
+        return script[: slen - DATA_LEN];
+    }
+
+    static function getScriptCodeHash(bytes script, int slen) : bytes {
+        return hash160(getScriptCode(script, slen));
+    }
+}

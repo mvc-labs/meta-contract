@@ -2,10 +2,10 @@ import { NftFactory } from '../mcp01/contract-factory/nft'
 import { NftGenesis, NftGenesisFactory } from '../mcp01/contract-factory/nftGenesis'
 import { Address, PrivateKey, Transaction } from '../mvc'
 import { BN } from '..'
-import { Bytes, mvc } from '../scryptlib'
+import { Bytes } from '../scryptlib'
 import * as nftProto from '../mcp01/contract-proto/nft.proto'
 import * as ftProto from '../mcp02/contract-proto/token.proto'
-import { getFlag, PROTO_TYPE } from '../common/protoheader'
+import { PROTO_TYPE } from '../common/protoheader'
 import { TokenFactory } from '../mcp02/contract-factory/token'
 import * as TokenUtil from '../common/tokenUtil'
 import { TokenGenesisFactory } from '../mcp02/contract-factory/tokenGenesis'
@@ -18,14 +18,16 @@ type Purse = {
 export function createNftGenesisContract({
   totalSupply,
   address,
+  version = 3,
 }: {
   totalSupply: string
   address: Address
+  version?: number
 }) {
   const totalSupplyInBn = new BN(totalSupply.toString())
   const nftAddress = address.hashBuffer.toString('hex')
 
-  const genesisContract = NftGenesisFactory.createContract()
+  const genesisContract = NftGenesisFactory.createContract(version)
   genesisContract.setFormatedDataPart({
     totalSupply: totalSupplyInBn,
     nftAddress,
@@ -35,7 +37,7 @@ export function createNftGenesisContract({
 }
 
 export function createNftMintContract({
-  version = 2,
+  version = 3,
   genesisHash,
   genesisContract,
   metaTxId,
@@ -43,6 +45,7 @@ export function createNftMintContract({
   sensibleID,
   receiverAddress,
   unlockContractCodeHashArray,
+  tokenIndex,
 }: {
   version?: number
   genesisHash: string
@@ -52,6 +55,7 @@ export function createNftMintContract({
   sensibleID: any
   receiverAddress: Address
   unlockContractCodeHashArray: Bytes[]
+  tokenIndex?: any
 }) {
   const nftAddress = receiverAddress.hashBuffer.toString('hex')
   const mintContract = NftFactory.createContract(unlockContractCodeHashArray, version)
@@ -63,7 +67,7 @@ export function createNftMintContract({
     },
     nftAddress,
     totalSupply: genesisContract.getFormatedDataPart().totalSupply,
-    tokenIndex: genesisContract.getFormatedDataPart().tokenIndex,
+    tokenIndex: tokenIndex !== undefined ? tokenIndex : genesisContract.getFormatedDataPart().tokenIndex,
     genesisHash,
     sensibleID,
   })
@@ -109,7 +113,7 @@ export function getGenesisIdentifiers({
 
   if (type === 'nft') {
     artifactContract = NftFactory.createContract(unlockContractCodeHashArray, version)
-    const genesisContract = NftGenesisFactory.createContract()
+    const genesisContract = NftGenesisFactory.createContract(version)
     genesisContract.setFormatedDataPartFromLockingScript(genesisLockingScript)
     genesisContract.setFormatedDataPart({
       sensibleID: {
@@ -126,13 +130,13 @@ export function getGenesisIdentifiers({
         index: genesisOutputIndex,
       },
       genesisHash,
-      tokenAddress: purse.address.hashBuffer.toString('hex'),
+      nftAddress: purse.address.hashBuffer.toString('hex'),
     })
   } else {
     artifactContract = TokenFactory.createContract(
       transferCheckCodeHashArray,
       unlockContractCodeHashArray,
-      version,
+      version
     )
     let newGenesisContract = TokenGenesisFactory.createContract(version)
     newGenesisContract.setFormatedDataPartFromLockingScript(genesisLockingScript)

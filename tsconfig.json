@@ -2,7 +2,7 @@
   "compilerOptions": {
     "module": "commonjs",
     "target": "es2015",
-    "lib": ["es2015", "dom"],
+    "lib": ["es2015", "es2020.bigint", "dom"],
     "noImplicitAny": false,
     "outDir": "./dist",
     "sourceMap": true,

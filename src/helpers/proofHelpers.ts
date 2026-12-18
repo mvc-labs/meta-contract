@@ -97,9 +97,21 @@ export function createTxOutputProof(tx: Transaction, outputIndex: number) {
   return res
 }
 
+export function createEmptyTxInputProof() {
+  return new TxInputProof({
+    hashProof: new Bytes(''),
+    txHash: new Bytes(''),
+    outputIndexBytes: new Bytes(''),
+    sequenceBytes: new Bytes(''),
+  })
+}
+
 export function createGenesisTxInputProof(genesisUtxo: any) {
   const genesisTx = new Transaction(genesisUtxo.satotxInfo.txHex)
-  const prevInputIndex = 0
+  const prevInputIndex =
+    typeof genesisUtxo.satotxInfo.prevInputIndex === 'number'
+      ? genesisUtxo.satotxInfo.prevInputIndex
+      : 0
   const inputRes = createTxInputProof(genesisTx, prevInputIndex)
   const genesisTxInputProof = new TxInputProof(inputRes[0])
   const genesisTxHeader = inputRes[1] as Bytes // TODO:

@@ -1,0 +1,242 @@
+import "../txUtil.scrypt";
+import "nftProto.scrypt";
+import "../backtrace.scrypt";
+import "nftAmountCheckProto.scrypt";
+
+/**
+ * NftV3 (MCP01 NFT v3 — Security Hardened)
+ *
+ * Security fixes over MCP01 NFT v1 (e205939a...) and v2 (e114e965...):
+ *   1. [FIX Vuln #1 — Critical] P2PKH vs Contract namespace collision ("PubKey-as-ContractScript"):
+ *      OP_UNLOCK_FROM_CONTRACT requires explicit `contractScript` with `len(contractScript) > 65`
+ *      and `sha256(contractScript) == contractTxProof.scriptHash`. Since valid secp256k1 public keys
+ *      are strictly 33B (compressed) or 65B (uncompressed), no revealed P2PKH pubkey can impersonate
+ *      a contract locking script. Preserves `contractAddress == hash160(contractScript)`.
+ *   2. [FIX Vuln #2 — Critical] C-1 low-version raw-tx proof forgery:
+ *      Compiled against C-1 hardened `txUtil.scrypt` (`len(txHeader) == 112 && txHeader[:4] == 0x0a000000`)
+ *      and bound to 5 C-1 hardened `NftUnlockContractCheckV3` codeHashes.
+ *   3. [FIX Vuln #3 — High] Full 36-byte sensibleID outpoint backtrace + on-chain canonical
+ *      NftGenesisV3 root verification (`this.nftGenesisCodeHash`) even on the first mint batch
+ *      (`sensibleID == prevOutpoint`), eliminating P2PKH-rooted collection forgery, OP_TRUE fake
+ *      genesis, duplicate 1-of-1 nftID cloning, and genesisHash spoofing.
+ *   4. [FIX Vuln #4 — Medium] Strict SIGHASH_ALL|FORKID (0x41) signature enforcement, strict
+ *      operation enum (1 or 2 only), strict bounds checks, and complete unused-arg pinning
+ *      (including struct fields, senderPubKey/senderSig, and changeAddress) for zero 3rd-party
+ *      MVC v10 txid malleability.
+ *
+ * NftProto 155-byte tail layout is 100% unchanged for zero-change indexer/explorer compatibility.
+ */
+contract NftV3 {
+
+    // Canonical NftUnlockContractCheckV3 codeHashes: [0]=OUT_3, [1]=OUT_6, [2]=OUT_10, [3]=OUT_20, [4]=OUT_100
+    bytes[5] unlockContractCodeHashArray;
+    // Canonical NftGenesisV3 scriptCodeHash (zero-constructor universal genesis contract)
+    bytes nftGenesisCodeHash;
+
+    static const bytes ZERO_PUBKEY = b'000000000000000000000000000000000000000000000000000000000000000000';
+    static const bytes ZERO_SIG = b'00';
+
+    static function isEmptyOutputProof(TxOutputProof p) : bool {
+        return p.txHeader == b''
+            && p.hashProof == b''
+            && p.satoshiBytes == b''
+            && p.scriptHash == b'';
+    }
+
+    public function unlock(
+        SigHashPreimage txPreimage,
+        bytes prevouts,
+        // nft backtrace
+        int prevNftInputIndex,
+        bytes prevNftAddress,
+        bytes nftTxHeader,
+        TxInputProof nftTxInputProof,
+        TxOutputProof prevNftTxProof,
+        bytes genesisScript,
+        // contract auth (OP_UNLOCK_FROM_CONTRACT)
+        int contractInputIndex,
+        TxOutputProof contractTxProof,
+        bytes contractScript,
+        // unlockCheck (OP_UNLOCK_FROM_CONTRACT)
+        int amountCheckHashIndex,
+        int amountCheckInputIndex,
+        TxOutputProof amountCheckTxProof,
+        bytes amountCheckScript,
+        // sig (OP_TRANSFER)
+        PubKey senderPubKey,
+        Sig senderSig,
+        // output (OP_TRANSFER)
+        bytes receiverAddress,
+        int nftOutputSatoshis,
+        bytes opReturnScript,
+        Ripemd160 changeAddress,
+        int changeSatoshis,
+        int operation) {
+
+        // 1. Verify tx version and prevouts commitment
+        require(Utils.fromLEUnsigned(SigHash.nVersion(txPreimage)) == ProtoHeader.TX_VERSION);
+        require(hash256(prevouts) == SigHash.hashPrevouts(txPreimage));
+
+        // 2. Verify this NFT script structure and index bounds
+        bytes nftScript = SigHash.scriptCode(txPreimage);
+        int nftScriptLen = len(nftScript);
+        require(NftProto.checkDataLenStrict(nftScript, nftScriptLen));
+        require(NftProto.checkProtoHeader(nftScript, nftScriptLen));
+
+        int tokenIndex = NftProto.getTokenIndex(nftScript, nftScriptLen);
+        int totalSupply = NftProto.getTotalSupply(nftScript, nftScriptLen);
+        require(totalSupply > 0 && tokenIndex < totalSupply);
+
+        // 3. Backtrace verification (C-1 hardened TxUtil + full 36-byte sensibleID + canonical NftGenesisV3 root)
+        bytes sensibleID = NftProto.getGenesisTxid(nftScript, nftScriptLen);
+        bytes thisOutpoint = SigHash.outpoint(txPreimage);
+        require(prevNftInputIndex >= 0);
+        Backtrace.verify(thisOutpoint, nftTxHeader, prevNftInputIndex, prevNftTxProof, sensibleID, nftTxInputProof);
+
+        bytes prevOutpoint = nftTxInputProof.txHash + nftTxInputProof.outputIndexBytes;
+        if (sensibleID != prevOutpoint) {
+            if (genesisScript == b'') {
+                // Backtracing to previous NftV3 UTXO
+                require(len(prevNftAddress) == ProtoHeader.ADDRESS_LEN);
+                bytes prevNftScript = NftProto.getNewNftScript(nftScript, nftScriptLen, prevNftAddress);
+                require(sha256(prevNftScript) == prevNftTxProof.scriptHash);
+            }
+            else {
+                // First spend after non-initial NftGenesisV3 (pin unused prevNftAddress == b'')
+                require(prevNftAddress == b'');
+                int genesisScriptLen = len(genesisScript);
+                require(NftProto.checkDataLenStrict(genesisScript, genesisScriptLen));
+                require(NftProto.checkProtoHeader(genesisScript, genesisScriptLen));
+                require(NftProto.getScriptCodeHash(genesisScript, genesisScriptLen) == this.nftGenesisCodeHash);
+                require(NftProto.getGenesisHash(genesisScript, genesisScriptLen) == ProtoHeader.NULL_ADDRESS);
+                require(NftProto.getGenesisTxid(genesisScript, genesisScriptLen) == sensibleID);
+                int genTokenIndex = NftProto.getTokenIndex(genesisScript, genesisScriptLen);
+                require(tokenIndex >= genTokenIndex && tokenIndex < genTokenIndex + NftProto.MAX_BATCH);
+                require(totalSupply == NftProto.getTotalSupply(genesisScript, genesisScriptLen));
+
+                require(sha256(genesisScript) == prevNftTxProof.scriptHash);
+                bytes newGenesisScript = NftProto.getNewGenesisScript(genesisScript, genesisScriptLen, sensibleID, 0);
+                bytes genesisHash = NftProto.getGenesisHash(nftScript, nftScriptLen);
+                require(hash160(newGenesisScript) == genesisHash);
+            }
+        }
+        else {
+            // Direct spend of sensibleID (first mint batch #0..#(batchCount-1)):
+            // Prove sensibleID itself was a canonical initial NftGenesisV3(NULL_GENESIS_TXID, tokenIndex=0).
+            require(tokenIndex < NftProto.MAX_BATCH);
+            require(prevNftAddress == b'');
+
+            TxUtil.verifyTxOutput(prevNftTxProof, sensibleID);
+
+            int genesisScriptLen = len(genesisScript);
+            require(NftProto.checkDataLenStrict(genesisScript, genesisScriptLen));
+            require(NftProto.checkProtoHeader(genesisScript, genesisScriptLen));
+            require(NftProto.getScriptCodeHash(genesisScript, genesisScriptLen) == this.nftGenesisCodeHash);
+            require(NftProto.getGenesisHash(genesisScript, genesisScriptLen) == ProtoHeader.NULL_ADDRESS);
+            require(NftProto.getGenesisTxid(genesisScript, genesisScriptLen) == ProtoHeader.NULL_GENESIS_TXID);
+            require(NftProto.getTokenIndex(genesisScript, genesisScriptLen) == 0);
+            require(totalSupply == NftProto.getTotalSupply(genesisScript, genesisScriptLen));
+
+            require(sha256(genesisScript) == prevNftTxProof.scriptHash);
+            bytes newGenesisScript = NftProto.getNewGenesisScript(genesisScript, genesisScriptLen, sensibleID, 0);
+            bytes genesisHash = NftProto.getGenesisHash(nftScript, nftScriptLen);
+            require(hash160(newGenesisScript) == genesisHash);
+        }
+
+        // 4. Operation-specific authorization and output checks
+        if (operation == NftProto.OP_TRANSFER) {
+            // Pin ALL unused OP_UNLOCK_FROM_CONTRACT args (including struct fields) to eliminate txid malleability
+            require(contractInputIndex == 0);
+            require(isEmptyOutputProof(contractTxProof));
+            require(contractScript == b'');
+            require(amountCheckHashIndex == 0);
+            require(amountCheckInputIndex == 0);
+            require(isEmptyOutputProof(amountCheckTxProof));
+            require(amountCheckScript == b'');
+
+            // Validate transfer outputs
+            require(len(receiverAddress) == ProtoHeader.ADDRESS_LEN);
+            require(nftOutputSatoshis > 0 && nftOutputSatoshis <= NftProto.MAX_SATOSHIS);
+            require(changeSatoshis >= 0 && changeSatoshis <= NftProto.MAX_SATOSHIS);
+            if (changeSatoshis == 0) {
+                require(changeAddress == Ripemd160(ProtoHeader.NULL_ADDRESS));
+            }
+            else {
+                require(changeAddress != Ripemd160(ProtoHeader.NULL_ADDRESS));
+            }
+
+            bytes nftOutputScript = NftProto.getNewNftScript(nftScript, nftScriptLen, receiverAddress);
+            bytes nftOutput = Utils.buildOutput(nftOutputScript, nftOutputSatoshis);
+
+            bytes opReturnOutput = b'';
+            if (len(opReturnScript) > 0) {
+                require(len(opReturnScript) >= 2 && opReturnScript[: 2] == b'006a');
+                opReturnOutput = Utils.buildOutput(opReturnScript, 0);
+            }
+
+            bytes changeOutput = TxUtil.genMvcOutput(changeSatoshis, changeAddress);
+            bytes hashOutputs = hash256(nftOutput + opReturnOutput + changeOutput);
+            require(hashOutputs == SigHash.hashOutputs(txPreimage));
+
+            // Authorize P2PKH holder (enforce SIGHASH_ALL | FORKID = 0x41)
+            bytes senderAddress = NftProto.getNftAddress(nftScript, nftScriptLen);
+            require(senderAddress != NftProto.BURN_ADDRESS);
+            require(hash160(senderPubKey) == senderAddress);
+            int sigLen = len(senderSig);
+            require(sigLen > 0 && senderSig[sigLen - 1 :] == NftProto.SIG_HASH_ALL_BYTE);
+            require(checkSig(senderSig, senderPubKey));
+        }
+        else if (operation == NftProto.OP_UNLOCK_FROM_CONTRACT) {
+            // Pin ALL unused OP_TRANSFER args to eliminate txid malleability
+            require(senderPubKey == PubKey(ZERO_PUBKEY));
+            require(senderSig == Sig(ZERO_SIG));
+            require(receiverAddress == b'');
+            require(nftOutputSatoshis == 0);
+            require(opReturnScript == b'');
+            require(changeAddress == Ripemd160(ProtoHeader.NULL_ADDRESS));
+            require(changeSatoshis == 0);
+
+            bytes contractHash = NftProto.getNftAddress(nftScript, nftScriptLen);
+            if (contractHash != NftProto.BURN_ADDRESS) {
+                // [FIX Vuln #1] Reject any script <= 65B (eliminates 33B compressed & 65B uncompressed pubkeys)
+                require(len(contractScript) > 65);
+                require(sha256(contractScript) == contractTxProof.scriptHash);
+                require(contractHash == ripemd160(contractTxProof.scriptHash));
+
+                require(contractInputIndex >= 0);
+                bytes contractOutpoint = prevouts[contractInputIndex * TxUtil.OUTPOINT_LEN : (contractInputIndex + 1) * TxUtil.OUTPOINT_LEN];
+                TxUtil.verifyTxOutput(contractTxProof, contractOutpoint);
+            }
+            else {
+                require(contractInputIndex == 0);
+                require(isEmptyOutputProof(contractTxProof));
+                require(contractScript == b'');
+            }
+
+            // Verify whitelisted NftUnlockContractCheckV3 input
+            require(amountCheckInputIndex >= 0);
+            bytes amountCheckOutpoint = prevouts[amountCheckInputIndex * TxUtil.OUTPOINT_LEN : (amountCheckInputIndex + 1) * TxUtil.OUTPOINT_LEN];
+            require(sha256(amountCheckScript) == amountCheckTxProof.scriptHash);
+            TxUtil.verifyTxOutput(amountCheckTxProof, amountCheckOutpoint);
+
+            int amountCheckScriptLen = len(amountCheckScript);
+            require(AmountCheckProto.checkDataLen(amountCheckScript, amountCheckScriptLen));
+
+            bytes nftID = NftProto.getNftID(nftScript, nftScriptLen);
+            require(nftID == AmountCheckProto.getNftID(amountCheckScript, amountCheckScriptLen));
+
+            bytes nftCodeHash = NftProto.getScriptCodeHash(nftScript, nftScriptLen);
+            require(nftCodeHash == AmountCheckProto.getNftCodeHash(amountCheckScript, amountCheckScriptLen));
+
+            require(amountCheckHashIndex >= 0 && amountCheckHashIndex < 5);
+            bytes checkCodeHash = hash160(amountCheckScript[: amountCheckScriptLen - AmountCheckProto.DATA_OFFSET]);
+            require(checkCodeHash == this.unlockContractCodeHashArray[amountCheckHashIndex]);
+        }
+        else {
+            // Reject any unknown operation
+            require(false);
+        }
+
+        require(Tx.checkPreimageSigHashType(txPreimage, ProtoHeader.SIG_HASH_ALL));
+    }
+}

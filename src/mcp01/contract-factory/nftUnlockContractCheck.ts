@@ -1,60 +1,65 @@
-import * as BN from '../../bn.js'
 import * as mvc from '../../mvc'
 import { ContractAdapter } from '../../common/ContractAdapter'
-import {
-  dummyAddress,
-  dummyCodehash,
-  dummyPadding,
-  dummyPayload,
-  dummyRabinPubKey,
-  dummyRabinPubKeyHashArray,
-  dummySigBE,
-  dummyTx,
-} from '../../common/dummy'
+import { dummyCodehash } from '../../common/dummy'
 import {
   buildContractClass,
   Bytes,
   FunctionCall,
-  getPreimage,
-  Int,
   SigHashPreimage,
   toHex,
 } from '../../scryptlib'
 import * as unlockProto from '../contract-proto/nftUnlockContractCheck.proto'
-import { NftFactory } from './nft'
-export class NftUnlockContractCheck extends ContractAdapter {
-  constuctParams: { unlockType: NFT_UNLOCK_CONTRACT_TYPE }
-  private _formatedDataPart: unlockProto.FormatedDataPart
-  constructor(constuctParams: { unlockType: NFT_UNLOCK_CONTRACT_TYPE }) {
-    let desc
-    switch (constuctParams.unlockType) {
+
+function loadNftUnlockContractCheckDesc(unlockType: NFT_UNLOCK_CONTRACT_TYPE, version: number) {
+  if (version === 3) {
+    switch (unlockType) {
       case NFT_UNLOCK_CONTRACT_TYPE.OUT_3:
-        desc = require('../contract-desc/nftUnlockContractCheck_desc.json')
-        break
+        return require('../contract-desc/nftUnlockContractCheck-v3_desc.json')
       case NFT_UNLOCK_CONTRACT_TYPE.OUT_6:
-        desc = require('../contract-desc/nftUnlockContractCheck_6_desc.json')
-        break
+        return require('../contract-desc/nftUnlockContractCheck-v3_6_desc.json')
       case NFT_UNLOCK_CONTRACT_TYPE.OUT_10:
-        desc = require('../contract-desc/nftUnlockContractCheck_10_desc.json')
-        break
+        return require('../contract-desc/nftUnlockContractCheck-v3_10_desc.json')
       case NFT_UNLOCK_CONTRACT_TYPE.OUT_20:
-        desc = require('../contract-desc/nftUnlockContractCheck_20_desc.json')
-        break
+        return require('../contract-desc/nftUnlockContractCheck-v3_20_desc.json')
       case NFT_UNLOCK_CONTRACT_TYPE.OUT_100:
-        desc = require('../contract-desc/nftUnlockContractCheck_100_desc.json')
-        break
+        return require('../contract-desc/nftUnlockContractCheck-v3_100_desc.json')
       default:
         throw 'invalid checkType'
     }
+  }
+  switch (unlockType) {
+    case NFT_UNLOCK_CONTRACT_TYPE.OUT_3:
+      return require('../contract-desc/nftUnlockContractCheck_desc.json')
+    case NFT_UNLOCK_CONTRACT_TYPE.OUT_6:
+      return require('../contract-desc/nftUnlockContractCheck_6_desc.json')
+    case NFT_UNLOCK_CONTRACT_TYPE.OUT_10:
+      return require('../contract-desc/nftUnlockContractCheck_10_desc.json')
+    case NFT_UNLOCK_CONTRACT_TYPE.OUT_20:
+      return require('../contract-desc/nftUnlockContractCheck_20_desc.json')
+    case NFT_UNLOCK_CONTRACT_TYPE.OUT_100:
+      return require('../contract-desc/nftUnlockContractCheck_100_desc.json')
+    default:
+      throw 'invalid checkType'
+  }
+}
+
+export class NftUnlockContractCheck extends ContractAdapter {
+  constuctParams: { unlockType: NFT_UNLOCK_CONTRACT_TYPE }
+  public readonly version: number
+  private _formatedDataPart: unlockProto.FormatedDataPart
+
+  constructor(constuctParams: { unlockType: NFT_UNLOCK_CONTRACT_TYPE }, version: number = 2) {
+    const desc = loadNftUnlockContractCheckDesc(constuctParams.unlockType, version)
     const NftUnlockContractCheckClass = buildContractClass(desc)
     const unlockCheckContract = new NftUnlockContractCheckClass()
     super(unlockCheckContract)
 
     this.constuctParams = constuctParams
+    this.version = version
   }
 
   clone() {
-    let contract = new NftUnlockContractCheck(this.constuctParams)
+    let contract = new NftUnlockContractCheck(this.constuctParams, this.version)
     contract.setFormatedDataPart(this.getFormatedDataPart())
     return contract
   }
@@ -119,6 +124,7 @@ export class NftUnlockContractCheck extends ContractAdapter {
     ) as FunctionCall
   }
 }
+
 export enum NFT_UNLOCK_CONTRACT_TYPE {
   OUT_3 = 1,
   OUT_6,
@@ -133,26 +139,31 @@ let _unlockContractTypeInfos = [
     type: NFT_UNLOCK_CONTRACT_TYPE.OUT_3,
     out: 3,
     lockingScriptSize: 0,
+    lockingScriptSizeV3: 0,
   },
   {
     type: NFT_UNLOCK_CONTRACT_TYPE.OUT_6,
     out: 6,
     lockingScriptSize: 0,
+    lockingScriptSizeV3: 0,
   },
   {
     type: NFT_UNLOCK_CONTRACT_TYPE.OUT_10,
     out: 10,
     lockingScriptSize: 0,
+    lockingScriptSizeV3: 0,
   },
   {
     type: NFT_UNLOCK_CONTRACT_TYPE.OUT_20,
     out: 20,
     lockingScriptSize: 0,
+    lockingScriptSizeV3: 0,
   },
   {
     type: NFT_UNLOCK_CONTRACT_TYPE.OUT_100,
     out: 100,
     lockingScriptSize: 0,
+    lockingScriptSizeV3: 0,
   },
 ]
 
@@ -161,10 +172,15 @@ export class NftUnlockContractCheckFactory {
     type: NFT_UNLOCK_CONTRACT_TYPE
     out: number
     lockingScriptSize: number
+    lockingScriptSizeV3: number
   }[] = _unlockContractTypeInfos
 
-  public static getLockingScriptSize(unlockType: NFT_UNLOCK_CONTRACT_TYPE) {
-    return this.unlockContractTypeInfos.find((v) => v.type == unlockType).lockingScriptSize
+  public static getLockingScriptSize(
+    unlockType: NFT_UNLOCK_CONTRACT_TYPE,
+    version: number = 2
+  ) {
+    const info = this.unlockContractTypeInfos.find((v) => v.type == unlockType)
+    return version === 3 ? info.lockingScriptSizeV3 : info.lockingScriptSize
   }
 
   public static getOptimumType(outCount: number) {
@@ -183,12 +199,15 @@ export class NftUnlockContractCheckFactory {
     }
   }
 
-  public static createContract(unlockType: NFT_UNLOCK_CONTRACT_TYPE): NftUnlockContractCheck {
-    return new NftUnlockContractCheck({ unlockType })
+  public static createContract(
+    unlockType: NFT_UNLOCK_CONTRACT_TYPE,
+    version: number = 2
+  ): NftUnlockContractCheck {
+    return new NftUnlockContractCheck({ unlockType }, version)
   }
 
-  public static getDummyInstance(unlockType: NFT_UNLOCK_CONTRACT_TYPE) {
-    let contract = this.createContract(unlockType)
+  public static getDummyInstance(unlockType: NFT_UNLOCK_CONTRACT_TYPE, version: number = 2) {
+    let contract = this.createContract(unlockType, version)
     contract.setFormatedDataPart({
       nftID: dummyCodehash.toBuffer(),
       nftCodeHash: Buffer.from('0000000000000000000000000000000000000000', 'hex'),
@@ -196,8 +215,11 @@ export class NftUnlockContractCheckFactory {
     return contract
   }
 
-  public static calLockingScriptSize(unlockType: NFT_UNLOCK_CONTRACT_TYPE): number {
-    let contract = this.getDummyInstance(unlockType)
+  public static calLockingScriptSize(
+    unlockType: NFT_UNLOCK_CONTRACT_TYPE,
+    version: number = 2
+  ): number {
+    let contract = this.getDummyInstance(unlockType, version)
     return (contract.lockingScript as mvc.Script).toBuffer().length
   }
 
@@ -206,41 +228,6 @@ export class NftUnlockContractCheckFactory {
     prevouts: Bytes,
     otherOutputArray: Bytes
   ): number {
-    return 10000 // TODO
-    // let contract = this.getDummyInstance(unlockType)
-    // let nftContractInstance = NftFactory.getDummyInstance()
-
-    // const preimage = getPreimage(dummyTx, contract.lockingScript.toASM(), 1)
-    // const rabinMsg = new Bytes(dummyPayload)
-    // let paddingCountBuf = Buffer.alloc(2, 0)
-    // paddingCountBuf.writeUInt16LE(dummyPadding.length / 2)
-    // const padding = Buffer.alloc(dummyPadding.length / 2, 0)
-    // padding.write(dummyPadding, 'hex')
-
-    // const rabinPaddingArray: Bytes[] = []
-    // const rabinSigArray: Int[] = []
-    // const rabinPubKeyIndexArray: number[] = []
-    // const rabinPubKeyArray: Int[] = []
-    // let tokenAmount = Buffer.alloc(8)
-    // tokenAmount.writeInt32BE(100000)
-
-    // let unlockedContract = contract.unlock({
-    //   txPreimage: new SigHashPreimage(toHex(preimage)),
-    //   nftInputIndex: 0,
-    //   nftScript: new Bytes(nftContractInstance.lockingScript.toHex()),
-    //   prevouts: prevouts,
-    //   rabinMsg: rabinMsg,
-    //   rabinPaddingArray: rabinPaddingArray,
-    //   rabinSigArray: rabinSigArray,
-    //   rabinPubKeyIndexArray,
-    //   rabinPubKeyVerifyArray: rabinPubKeyArray,
-    //   rabinPubKeyHashArray: new Bytes(toHex(dummyRabinPubKeyHashArray)),
-    //   nOutputs: 2,
-    //   nftOutputIndex: 0,
-    //   nftOutputAddress: new Bytes(toHex(dummyAddress.hashBuffer)),
-    //   nftOutputSatoshis: 1000,
-    //   otherOutputArray,
-    // })
-    // return (unlockedContract.toScript() as mvc.Script).toBuffer().length
+    return 10000
   }
 }

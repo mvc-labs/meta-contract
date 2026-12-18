@@ -1,46 +1,41 @@
-import * as BN from '../../bn.js'
 import * as mvc from '../../mvc'
 import { ContractAdapter } from '../../common/ContractAdapter'
-import {
-  dummyAddress,
-  dummyPadding,
-  dummyPayload,
-  dummyPk,
-  dummyRabinPubKey,
-  dummyRabinPubKeyHashArray,
-  dummySigBE,
-  dummyTx,
-} from '../../common/dummy'
 import { PROTO_TYPE } from '../../common/protoheader'
-import { PLACE_HOLDER_SIG } from '../../common/utils'
 import {
   buildContractClass,
   Bytes,
   FunctionCall,
-  getPreimage,
-  Int,
   PubKey,
   Ripemd160,
   Sig,
   SigHashPreimage,
-  toHex,
 } from '../../scryptlib'
 import * as nftProto from '../contract-proto/nft.proto'
-import { NftFactory } from './nft'
 
 const genesisTokenIDTxid = '0000000000000000000000000000000000000000000000000000000000000000'
 
+function loadNftGenesisDesc(version: number) {
+  if (version === 3) {
+    return require('../contract-desc/nftGenesis-v3_desc.json')
+  }
+  return require('../contract-desc/nftGenesis_desc.json')
+}
+
 export class NftGenesis extends ContractAdapter {
+  public readonly version: number
   private _formatedDataPart: nftProto.FormatedDataPart
-  constructor() {
-    const desc = require('../contract-desc/nftGenesis_desc.json')
+
+  constructor(version: number = 2) {
+    const desc = loadNftGenesisDesc(version)
     let GenesisContractClass = buildContractClass(desc)
     let contract = new GenesisContractClass()
     super(contract)
+    this.version = version
+    this._formatedDataPart = {}
   }
 
   clone() {
-    let contract = new NftGenesis()
+    let contract = new NftGenesis(this.version)
     contract.setFormatedDataPart(this.getFormatedDataPart())
     return contract
   }
@@ -84,6 +79,7 @@ export class NftGenesis extends ContractAdapter {
     prevGenesisTxHeader,
     prevTxOutputHashProof,
     prevTxOutputSatoshiBytes,
+    prevBatchCount = 0,
 
     // output
     nftScript,
@@ -104,6 +100,7 @@ export class NftGenesis extends ContractAdapter {
     prevGenesisTxHeader: Bytes
     prevTxOutputHashProof: Bytes
     prevTxOutputSatoshiBytes: Bytes
+    prevBatchCount?: number
 
     nftScript: Bytes
     genesisSatoshis: number
@@ -112,6 +109,30 @@ export class NftGenesis extends ContractAdapter {
     changeSatoshis: number
     opReturnScript: Bytes
   }) {
+    if (this.version === 3) {
+      return this._contract.unlock(
+        txPreimage,
+        pubKey,
+        sig,
+
+        genesisTxHeader,
+        prevInputIndex,
+        genesisTxInputProof,
+
+        prevGenesisTxHeader,
+        prevTxOutputHashProof,
+        prevTxOutputSatoshiBytes,
+        prevBatchCount,
+
+        nftScript,
+        genesisSatoshis,
+        nftSatoshis,
+        changeAddress,
+        changeSatoshis,
+        opReturnScript
+      ) as FunctionCall
+    }
+
     return this._contract.unlock(
       txPreimage,
       pubKey,
@@ -133,63 +154,114 @@ export class NftGenesis extends ContractAdapter {
       opReturnScript
     ) as FunctionCall
   }
+
+  public unlockBatch({
+    txPreimage,
+
+    // sig
+    pubKey,
+    sig,
+
+    // GenesisTx Input Proof
+    genesisTxHeader,
+    prevInputIndex,
+    genesisTxInputProof,
+
+    // Prev GenesisTx Output Proof
+    prevGenesisTxHeader,
+    prevTxOutputHashProof,
+    prevTxOutputSatoshiBytes,
+    prevBatchCount = 0,
+
+    // batch mint data
+    nftTemplateScript,
+    batchCount,
+    receiverAddressArray,
+    metaOutpointArray,
+    genesisSatoshis,
+    nftSatoshis,
+    changeAddress,
+    changeSatoshis,
+    opReturnScript,
+  }: {
+    txPreimage: SigHashPreimage
+    pubKey: PubKey
+    sig: Sig
+
+    genesisTxHeader: Bytes
+    prevInputIndex: number
+    genesisTxInputProof: Bytes
+
+    prevGenesisTxHeader: Bytes
+    prevTxOutputHashProof: Bytes
+    prevTxOutputSatoshiBytes: Bytes
+    prevBatchCount?: number
+
+    nftTemplateScript: Bytes
+    batchCount: number
+    receiverAddressArray: Bytes
+    metaOutpointArray: Bytes
+    genesisSatoshis: number
+    nftSatoshis: number
+    changeAddress: Ripemd160
+    changeSatoshis: number
+    opReturnScript: Bytes
+  }) {
+    if (this.version !== 3) {
+      throw new Error('unlockBatch is only supported on MCP01 NFT v3 (NftGenesisV3)')
+    }
+    return this._contract.unlockBatch(
+      txPreimage,
+      pubKey,
+      sig,
+
+      genesisTxHeader,
+      prevInputIndex,
+      genesisTxInputProof,
+
+      prevGenesisTxHeader,
+      prevTxOutputHashProof,
+      prevTxOutputSatoshiBytes,
+      prevBatchCount,
+
+      nftTemplateScript,
+      batchCount,
+      receiverAddressArray,
+      metaOutpointArray,
+      genesisSatoshis,
+      nftSatoshis,
+      changeAddress,
+      changeSatoshis,
+      opReturnScript
+    ) as FunctionCall
+  }
 }
 
 export class NftGenesisFactory {
   public static lockingScriptSize: number
+  public static lockingScriptSizeV3: number
 
-  public static getLockingScriptSize() {
-    return this.lockingScriptSize
+  public static getLockingScriptSize(version: number = 2) {
+    return version === 3 ? this.lockingScriptSizeV3 : this.lockingScriptSize
   }
 
-  public static createContract(): NftGenesis {
-    return new NftGenesis()
+  public static createContract(version: number = 2): NftGenesis {
+    return new NftGenesis(version)
   }
 
-  public static getDummyInstance() {
-    let contract = this.createContract()
+  public static getDummyInstance(version: number = 2) {
+    let contract = this.createContract(version)
     contract.setFormatedDataPart({})
     return contract
   }
-  public static calLockingScriptSize() {
-    let contract = this.getDummyInstance()
+
+  public static calLockingScriptSize(version: number = 2) {
+    let contract = this.getDummyInstance(version)
     let size = contract.lockingScript.toBuffer().length
     return size
   }
 
   public static calUnlockingScriptSize(opreturnData) {
     return 10000
-    // let opreturnScriptHex = ''
-    // if (opreturnData) {
-    //   let script = mvc.Script.buildSafeDataOut(opreturnData)
-    //   opreturnScriptHex = script.toHex()
-    // }
-    // let contract = this.getDummyInstance()
-    // let tokenContract = NftFactory.getDummyInstance()
-    // const preimage = getPreimage(dummyTx, contract.lockingScript.toASM(), 1)
-    // const sig = Buffer.from(PLACE_HOLDER_SIG, 'hex')
-    // const rabinMsg = dummyPayload
-    // const rabinPaddingArray = []
-    // const rabinSigArray: Int[] = []
-    // const rabinPubKeyIndexArray = []
-    // const rabinPubKeyArray: Int[] = []
-
-    // let unlockResult = contract.unlock({
-    //   txPreimage: new SigHashPreimage(toHex(preimage)),
-    //   sig: new Sig(toHex(sig)),
-    //   rabinMsg: new Bytes(toHex(rabinMsg)),
-    //   rabinPaddingArray,
-    //   rabinSigArray,
-    //   rabinPubKeyIndexArray,
-    //   rabinPubKeyVerifyArray: rabinPubKeyArray,
-    //   rabinPubKeyHashArray: new Bytes(toHex(dummyRabinPubKeyHashArray)),
-    //   genesisSatoshis: 1000,
-    //   nftScript: new Bytes(tokenContract.lockingScript.toHex()),
-    //   nftSatoshis: 1000,
-    //   changeAddress: new Ripemd160(toHex(dummyAddress.hashBuffer)),
-    //   changeSatoshis: 1000,
-    //   opReturnScript: new Bytes(opreturnScriptHex),
-    // })
-    // return (unlockResult.toScript() as mvc.Script).toBuffer().length
   }
 }
