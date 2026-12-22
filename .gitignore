@@ -13,3 +13,5 @@ tests/acceptance/mcp02/convert.test.ts
 tests/acceptance/mcp02/mit.test.ts
 
 # renew
+AGENTS.md
+CLAUDE.md
