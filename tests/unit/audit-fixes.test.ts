@@ -8,6 +8,7 @@ import {
   TxComposer,
   TxDecoder,
   OutputType,
+  Wallet,
   getValidFtCodeHashArray,
   getValidNftCodeHashArray,
   FROZEN_FT_V3_CODEHASHES,
@@ -840,5 +841,87 @@ describe('M-5 getLockingScriptFromPreimage', () => {
         Buffer.from(toHex(getPreimage(shortTx, shortScript, 1000, 0, sighashType)), 'hex')
       )
     ).to.deep.equal(shortScript.toBuffer())
+  })
+})
+
+describe('M-4 Wallet', () => {
+  const network = API_NET.MAIN
+
+  function fundedWallet(api: InMemoryApi, satoshis: number, nonce: number) {
+    const wallet = new Wallet(mvc.PrivateKey.fromRandom(network).toWIF(), network, 1)
+    ;(wallet as any).blockChainApi = api
+    api.addTx(makeFundingTx(wallet.address, satoshis, nonce))
+    return wallet
+  }
+
+  /** fee rate of a signed tx whose inputs spend outputs recorded in the api */
+  function feeRateOf(txHex: string, api: InMemoryApi) {
+    const tx = new mvc.Transaction(txHex)
+    const inputAmount = tx.inputs.reduce(
+      (pre, input) => pre + api.txMap.get(input.prevTxId.toString('hex'))!.outputs[input.outputIndex].satoshis,
+      0
+    )
+    const outputAmount = tx.outputs.reduce((pre, o) => pre + o.satoshis, 0)
+    return (inputAmount - outputAmount) / tx.toBuffer().length
+  }
+
+  it('sendOpReturn pays for the whole multi part script and rejects an underfunded tx', async () => {
+    // the audit's sample: 7 pushes with a 5000 byte payload, 7 bytes according to Script.getData()
+    const parts = [Buffer.alloc(1, 1), 'proto', Buffer.alloc(5000, 2), 'a', 'b', 'c', 'd']
+    const script = mvc.Script.buildSafeDataOut(parts)
+    expect(script.getData().length).to.equal(7)
+    expect(script.toBuffer().length).to.be.greaterThan(5000)
+
+    // a 600 sat utxo used to be picked and produced a ~0.1 sat/B transaction without any error
+    const poor = fundedWallet(new InMemoryApi(network), 600, 261)
+    let caught: any
+    try {
+      await poor.sendOpReturn(parts, { noBroadcast: true })
+    } catch (e) {
+      caught = e
+    }
+    expect(caught).to.be.instanceOf(CodeError)
+    expect(caught.code).to.equal(ErrCode.EC_INSUFFICIENT_MVC)
+
+    const api = new InMemoryApi(network)
+    const rich = fundedWallet(api, 20_000, 262)
+    const res = await rich.sendOpReturn(parts, { noBroadcast: true })
+    verifyAllInputs(new mvc.Transaction(res.txHex), api.txMap)
+    expect(feeRateOf(res.txHex, api)).to.be.greaterThanOrEqual(1)
+  })
+
+  it('merge() stops paging when the api reports no flag, repeats a page, or runs out of pages', async () => {
+    const api = new InMemoryApi(network)
+    const wallet = fundedWallet(api, 20_000, 263)
+    api.addTx(makeFundingTx(wallet.address, 20_000, 264))
+    const all = await api.getUnspents(wallet.address.toString())
+    expect(all.length).to.equal(2)
+
+    // nothing is broadcast, so every variant below spends the same two utxos
+    const mergeWith = async (getUnspents: (flag?: string) => any[]) => {
+      ;(api as any).getUnspents = async (_address: string, flag?: string) => getUnspents(flag)
+      const res = await wallet.merge({ noBroadcast: true })
+      const tx = new mvc.Transaction(res.txHex)
+      verifyAllInputs(tx, api.txMap)
+      return tx
+    }
+
+    // no flag at all: the old loop re-requested the first page forever
+    const noFlag = await mergeWith(() => all)
+    expect(noFlag.inputs.length).to.equal(2)
+
+    // an api that ignores the flag and answers with the same page again
+    const repeated = await mergeWith(() => all.map((v) => ({ ...v, flag: 'same-page' })))
+    expect(repeated.inputs.length).to.equal(2)
+
+    // real cursor paging still walks every page
+    let calls = 0
+    const paged = await mergeWith((flag) => {
+      calls++
+      if (!flag) return all.slice(0, 1).map((v) => ({ ...v, flag: 'page-2' }))
+      return flag === 'page-2' ? all.slice(1).map((v) => ({ ...v, flag: 'page-3' })) : []
+    })
+    expect(paged.inputs.length).to.equal(2)
+    expect(calls).to.equal(3)
   })
 })
