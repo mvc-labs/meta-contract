@@ -737,3 +737,24 @@ describe('MH-1 / L-3 decoder codehash whitelist', () => {
     ])
   })
 })
+
+describe('M-1 TxComposer.clearChangeOutput', () => {
+  it('clearing twice never removes a business output', () => {
+    const network = API_NET.MAIN
+    const key = mvc.PrivateKey.fromRandom(network)
+    const address = key.toAddress(network)
+    const composer = new TxComposer()
+    composer.appendP2PKHInput({ address, satoshis: 100_000, txId: '00'.repeat(31) + '31', outputIndex: 0 })
+    const businessOutputIndex = composer.appendP2PKHOutput({ address, satoshis: 1000 })
+    composer.appendChangeOutput(address, 1)
+    expect(composer.changeOutputIndex).to.equal(1)
+
+    // the change is cleared at the top of every unlock round, so this runs repeatedly
+    composer.clearChangeOutput()
+    composer.clearChangeOutput()
+
+    expect(composer.changeOutputIndex).to.equal(-1)
+    expect(composer.getTx().outputs.length).to.equal(1)
+    expect(composer.getOutput(businessOutputIndex).satoshis).to.equal(1000)
+  })
+})

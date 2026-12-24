@@ -163,7 +163,7 @@ export class TxComposer {
   clearChangeOutput() {
     if (this.changeOutputIndex != -1) {
       this.tx.outputs.splice(this.changeOutputIndex, 1)
-      this.changeOutputIndex = 0
+      this.changeOutputIndex = -1
     }
   }
   appendChangeOutput(changeAddress: mvc.Address, feeb = 0.05, extraSize = 0) {
