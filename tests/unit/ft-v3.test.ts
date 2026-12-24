@@ -96,7 +96,7 @@ class InMemoryApi {
     codehash: string,
     genesis: string,
     address: string,
-    size: number = 20
+    _size: number = 20
   ) {
     const out: any[] = []
     for (const [txId, tx] of this.txMap.entries()) {
@@ -119,7 +119,8 @@ class InMemoryApi {
         }
       })
     }
-    return out.slice(0, size)
+    // The real MVC API ignores `size` and returns all unspent token UTXOs.
+    return out
   }
 }
 
@@ -551,5 +552,243 @@ describe('MCP02 FT v3 SDK & Backward Compatibility (Real MVC VM)', () => {
       nullAddrRejected = true
     }
     expect(nullAddrRejected).to.equal(true)
+  })
+
+  it('prefers largest FT v3 UTXOs so a transfer stays within the 20-input limit', async () => {
+    const api = new InMemoryApi(network)
+    api.addTx(makeFundingTx(purseAddr, 50_000_000, 11))
+
+    const ftManager = new FtManager({
+      network,
+      purse: purseWif,
+      feeb: 1,
+      debug: true,
+    })
+    ;(ftManager as any)._api = api
+
+    const genRes = await ftManager.genesis({
+      tokenName: 'BIGFIRST',
+      tokenSymbol: 'BIG',
+      decimalNum: 8,
+      genesisWif: issuerWif,
+    })
+    await ftManager.mint({
+      sensibleId: genRes.sensibleId,
+      genesisWif: issuerWif,
+      receiverAddress: aliceAddr.toString(),
+      tokenAmount: '1000021',
+      allowIncreaseMints: false,
+    })
+
+    // Create 21 small UTXOs first, then 2 large UTXOs that can cover the target transfer.
+    const splitReceivers = [
+      ...Array.from({ length: 21 }, () => ({ address: bobAddr.toString(), amount: '1' })),
+      { address: bobAddr.toString(), amount: '500000' },
+      { address: bobAddr.toString(), amount: '500000' },
+    ]
+    const splitRes = await ftManager.transfer({
+      codehash: genRes.codehash,
+      genesis: genRes.genesis,
+      senderWif: aliceWif,
+      receivers: splitReceivers,
+    })
+    verifyAllInputs(splitRes.routeCheckTx, api.txMap)
+    verifyAllInputs(splitRes.tx, api.txMap)
+
+    const bobUtxosBefore = await api.getFungibleTokenUnspents(
+      genRes.codehash,
+      genRes.genesis,
+      bobAddr.toString(),
+      100
+    )
+    expect(bobUtxosBefore).to.have.length(23)
+    expect(bobUtxosBefore.slice(21).map((u) => u.tokenAmount)).to.deep.equal(['500000', '500000'])
+
+    const largestFirstTransfer = await ftManager.transfer({
+      codehash: genRes.codehash,
+      genesis: genRes.genesis,
+      senderWif: bobKey.toWIF(),
+      receivers: [{ address: aliceAddr.toString(), amount: '1000000' }],
+    })
+    verifyAllInputs(largestFirstTransfer.routeCheckTx, api.txMap)
+    verifyAllInputs(largestFirstTransfer.tx, api.txMap)
+
+    const tokenInputs = largestFirstTransfer.tx.inputs.filter((input) => {
+      const prevTx = api.txMap.get(input.prevTxId.toString('hex'))
+      const prevOut = prevTx?.outputs[input.outputIndex]
+      return prevOut
+        ? Boolean(FtManager.parseTokenScript(prevOut.script.toBuffer(), network))
+        : false
+    })
+    expect(tokenInputs).to.have.length(2)
+
+    const tokenOutputs = largestFirstTransfer.tx.outputs
+      .map((output) => FtManager.parseTokenScript(output.script.toBuffer(), network))
+      .filter(Boolean)
+    expect(tokenOutputs).to.have.length(1)
+    expect(tokenOutputs[0]!.tokenAmount.toString(10)).to.equal('1000000')
+
+    // If even the 20 largest UTXOs cannot cover the amount, the original limit error still applies.
+    let tooManyRejected = false
+    try {
+      await ftManager.transfer({
+        codehash: genRes.codehash,
+        genesis: genRes.genesis,
+        senderWif: bobKey.toWIF(),
+        receivers: [{ address: aliceAddr.toString(), amount: '21' }],
+      })
+    } catch (e: any) {
+      tooManyRejected = /Too many token-utxos/.test(String(e?.message || e))
+    }
+    expect(tooManyRejected).to.equal(true)
+  })
+
+  it('keeps explicit ftUtxos order and private key positions aligned for mixed wif inputs', async () => {
+    const manager = new FtManager({ network, purse: purseWif, feeb: 1 })
+    const aliceKey = new mvc.PrivateKey(aliceWif)
+    const info = await (manager as any)._pretreatFtUtxos([
+      {
+        txId: '11'.repeat(32),
+        outputIndex: 0,
+        tokenAddress: aliceAddr.toString(),
+        tokenAmount: '100',
+        wif: aliceWif,
+      },
+      {
+        txId: '22'.repeat(32),
+        outputIndex: 0,
+        tokenAddress: bobAddr.toString(),
+        tokenAmount: '1000',
+      },
+    ])
+    expect(info.ftUtxos.map((u) => u.tokenAmount.toString(10))).to.deep.equal(['100', '1000'])
+    expect(info.ftUtxos[0].publicKey.toString()).to.equal(aliceKey.toPublicKey().toString())
+    expect(info.ftUtxos[1].publicKey).to.equal(undefined)
+    expect(info.ftUtxoPrivateKeys).to.have.length(2)
+    expect(info.ftUtxoPrivateKeys[0].toWIF()).to.equal(aliceWif)
+    expect(info.ftUtxoPrivateKeys[1]).to.equal(undefined)
+  })
+
+  it('avoids TokenTransferCheck output-boundary regressions with exact-sum selection', () => {
+    const manager = new FtManager({ network, purse: purseWif, feeb: 1 })
+    const makeUtxo = (amount: string) => ({ tokenAmount: new mvc.crypto.BN(amount) })
+    const select = (utxos: any[], target: string, receiverCount: number) =>
+      (manager as any)._selectTransferInputIndices(
+        utxos,
+        new mvc.crypto.BN(target),
+        receiverCount
+      )
+
+    // 100 receivers: picking 1000 would create 101 outputs; pick exact 100 instead.
+    expect(select([makeUtxo('1000'), makeUtxo('100')], '100', 100)).to.deep.equal([1])
+    // 10 receivers: 30+30+30+20 creates 11 outputs; exact subset 30+30+30+10 has no change.
+    expect(
+      select(
+        [makeUtxo('30'), makeUtxo('30'), makeUtxo('30'), makeUtxo('20'), makeUtxo('10')],
+        '100',
+        10
+      )
+    ).to.deep.equal([0, 1, 2, 4])
+    // Normal single-receiver transfer still prefers the largest input.
+    expect(select([makeUtxo('1'), makeUtxo('1'), makeUtxo('1000')], '2', 1)).to.deep.equal([2])
+
+    // Equal-value duplicates must not exhaust the exact-sum search budget.
+    const duplicates = [
+      ...Array.from({ length: 30 }, () => makeUtxo('30')),
+      ...Array.from({ length: 4 }, () => makeUtxo('25')),
+    ]
+    expect(select(duplicates, '100', 10)).to.deep.equal([30, 31, 32, 33])
+  })
+
+  it('preserves caller order and default change address for multi-address ftUtxos', async () => {
+    const api = new InMemoryApi(network)
+    api.addTx(makeFundingTx(purseAddr, 50_000_000, 21))
+    const ftManager = new FtManager({
+      network,
+      purse: purseWif,
+      feeb: 1,
+      debug: true,
+    })
+    ;(ftManager as any)._api = api
+
+    const genRes = await ftManager.genesis({
+      tokenName: 'MULTIADDR',
+      tokenSymbol: 'MAD',
+      decimalNum: 8,
+      genesisWif: issuerWif,
+    })
+    await ftManager.mint({
+      sensibleId: genRes.sensibleId,
+      genesisWif: issuerWif,
+      receiverAddress: aliceAddr.toString(),
+      tokenAmount: '1100',
+      allowIncreaseMints: false,
+    })
+    await ftManager.transfer({
+      codehash: genRes.codehash,
+      genesis: genRes.genesis,
+      senderWif: aliceWif,
+      receivers: [{ address: bobAddr.toString(), amount: '1000' }],
+    })
+
+    const [aliceUtxo] = await api.getFungibleTokenUnspents(
+      genRes.codehash,
+      genRes.genesis,
+      aliceAddr.toString(),
+      100
+    )
+    const [bobUtxo] = await api.getFungibleTokenUnspents(
+      genRes.codehash,
+      genRes.genesis,
+      bobAddr.toString(),
+      100
+    )
+    expect(aliceUtxo.tokenAmount).to.equal('100')
+    expect(bobUtxo.tokenAmount).to.equal('1000')
+
+    const carolKey = mvc.PrivateKey.fromRandom(network)
+    const carolAddr = carolKey.toAddress(network)
+    const res = await ftManager.transfer({
+      codehash: genRes.codehash,
+      genesis: genRes.genesis,
+      receivers: [{ address: carolAddr.toString(), amount: '50' }],
+      ftUtxos: [
+        { ...aliceUtxo, wif: aliceWif },
+        { ...bobUtxo, wif: bobKey.toWIF() },
+      ],
+    })
+    verifyAllInputs(res.routeCheckTx, api.txMap)
+    verifyAllInputs(res.tx, api.txMap)
+
+    const tokenOutputs = res.tx.outputs
+      .map((output) => FtManager.parseTokenScript(output.script.toBuffer(), network))
+      .filter(Boolean)
+    const changeOutput = tokenOutputs.find(
+      (output: any) => output.tokenAddress === aliceAddr.toString()
+    )
+    expect(changeOutput?.tokenAmount.toString(10)).to.equal('50')
+    expect(tokenOutputs.some((output: any) => output.tokenAddress === bobAddr.toString())).to.equal(
+      false
+    )
+
+    const tokenInputs = res.tx.inputs.filter((input) => {
+      const prevTx = api.txMap.get(input.prevTxId.toString('hex'))
+      const prevOut = prevTx?.outputs[input.outputIndex]
+      return prevOut
+        ? Boolean(FtManager.parseTokenScript(prevOut.script.toBuffer(), network))
+        : false
+    })
+    expect(tokenInputs).to.have.length(1)
+
+    const estimate = await ftManager.getTransferEstimateFee({
+      codehash: genRes.codehash,
+      genesis: genRes.genesis,
+      receivers: [{ address: carolAddr.toString(), amount: '50' }],
+      ftUtxos: [
+        { ...aliceUtxo, wif: aliceWif },
+        { ...bobUtxo, wif: bobKey.toWIF() },
+      ],
+    })
+    expect(estimate).to.be.greaterThan(0)
   })
 })
