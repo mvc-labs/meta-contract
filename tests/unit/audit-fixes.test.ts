@@ -9,12 +9,18 @@ import {
   TxDecoder,
   OutputType,
   Wallet,
+  Net,
   getValidFtCodeHashArray,
   getValidNftCodeHashArray,
   FROZEN_FT_V3_CODEHASHES,
   FROZEN_NFT_V3_CODEHASHES,
 } from '../../src'
 import { CodeError, ErrCode } from '../../src/common/error'
+import { METALET } from '../../src/api/METALET'
+import { CYBER3 } from '../../src/api/CYBER3'
+import { APIMVC } from '../../src/api/APIMVC'
+import { ServerNet } from '../../src/net/ServerNet'
+import { redactHeaders } from '../../src/net/utils'
 import { getProtoType, hasProtoFlag, PROTO_TYPE } from '../../src/common/protoheader'
 import { prepareUtxos, resolveUtxoPrivateKeys } from '../../src/helpers/transactionHelpers'
 import * as TokenUtil from '../../src/common/tokenUtil'
@@ -923,5 +929,129 @@ describe('M-4 Wallet', () => {
     })
     expect(paged.inputs.length).to.equal(2)
     expect(calls).to.equal(3)
+  })
+})
+
+describe('M-7 api credentials', () => {
+  it('redactHeaders masks credential bearing headers and leaves the request untouched', () => {
+    const headers = {
+      authorization: 'Bearer SECRET',
+      'metasv-signature': 'SIG',
+      'metasv-client-pubkey': 'PK',
+      accept: 'application/json',
+    }
+    expect(redactHeaders(headers)).to.deep.equal({
+      authorization: '***',
+      'metasv-signature': '***',
+      'metasv-client-pubkey': '***',
+      accept: 'application/json',
+    })
+    expect(headers.authorization).to.equal('Bearer SECRET')
+  })
+
+  it('ServerNet reports the real status and body of a failed request without logging credentials', async () => {
+    const nodeFetch = require('node-fetch')
+    const originalFetch = nodeFetch.default
+    const originalLog = console.log
+    const logged: string[] = []
+    console.log = (...args: any[]) => {
+      logged.push(JSON.stringify(args))
+    }
+    try {
+      nodeFetch.default = async () => ({
+        status: 401,
+        statusText: 'Unauthorized',
+        text: async () => '{"code":401}',
+      })
+      let caught: any
+      try {
+        await ServerNet.httpGet('https://example.invalid/x', { a: 1 }, null, {
+          headers: { authorization: 'Bearer SECRET_TOKEN', 'metasv-signature': 'SECRET_SIG' },
+        })
+      } catch (e) {
+        caught = e
+      }
+      // the old message read res.statusCode / res.statusMessage and stringified res.json()
+      expect(caught.message).to.include('statusCode:401')
+      expect(caught.message).to.include('statusMessage:Unauthorized')
+      expect(caught.message).to.include('body:{"code":401}')
+      expect(caught.message).to.not.include('[object Promise]')
+      expect(logged.join('\n')).to.not.include('SECRET_TOKEN')
+      expect(logged.join('\n')).to.not.include('SECRET_SIG')
+      expect(logged.join('\n')).to.include('***')
+    } finally {
+      nodeFetch.default = originalFetch
+      console.log = originalLog
+    }
+  })
+
+  it('METALET never sends credentials to metalet.space, and a custom serverBase serves every endpoint', async () => {
+    const original = Net.httpGet
+    const calls: { url: string; headers: any }[] = []
+    Net.httpGet = (async (url: string, _params: any, config?: any) => {
+      calls.push({ url, headers: (config && config.headers) || {} })
+      if (url.includes('utxo-list')) {
+        return { data: { list: [{ txid: 'aa'.repeat(32), outIndex: 0, value: 1000, height: 1, flag: 'f' }] } }
+      }
+      if (url.endsWith('/utxo')) {
+        return [{ txid: 'bb'.repeat(32), outIndex: 1, value: 2000, height: 2, flag: 'f' }]
+      }
+      if (url.includes('/tx/')) {
+        return url.includes('metalet.space') ? { data: { hex: 'abcd' } } : { hex: 'ef01' }
+      }
+      throw new Error('unexpected url ' + url)
+    }) as any
+    try {
+      const metalet = new METALET(API_NET.MAIN)
+      metalet.authorize({ authorization: 'SECRET_TOKEN' })
+
+      // default: the public metalet.space api is still used, but without the bearer token
+      expect(await metalet.getUnspents('addr', undefined)).to.deep.equal([
+        { txId: 'aa'.repeat(32), outputIndex: 0, satoshis: 1000, address: 'addr', height: 1, flag: 'f' },
+      ])
+      expect(calls[0].url).to.equal(
+        'https://www.metalet.space/wallet-api/v4/mvc/address/utxo-list?net=mainnet&address=addr'
+      )
+      expect(calls[0].headers).to.deep.equal({})
+      expect(await metalet.getRawTxData('cc'.repeat(32))).to.equal('abcd')
+      expect(calls[1].headers).to.deep.equal({})
+
+      // custom serverBase: every endpoint, credentials included, stays on the configured host
+      calls.length = 0
+      const custom = new METALET(API_NET.MAIN, 'https://gw.example')
+      custom.authorize({ authorization: 'SECRET_TOKEN' })
+      expect((await custom.getUnspents('addr', undefined))[0].satoshis).to.equal(2000)
+      expect(calls[0].url).to.equal('https://gw.example/address/addr/utxo')
+      expect(calls[0].headers.authorization).to.equal('Bearer SECRET_TOKEN')
+      expect(await custom.getRawTxData('cc'.repeat(32))).to.equal('ef01')
+      expect(calls[1].url).to.equal(`https://gw.example/tx/${'cc'.repeat(32)}/raw`)
+      expect(calls[1].headers.authorization).to.equal('Bearer SECRET_TOKEN')
+    } finally {
+      Net.httpGet = original
+    }
+  })
+
+  it('CYBER3 and APIMVC only fall back to metalet.space when no serverBase is configured', async () => {
+    const original = Net.httpGet
+    const urls: string[] = []
+    Net.httpGet = (async (url: string) => {
+      urls.push(url)
+      return url.includes('metalet.space') ? { data: { hex: 'abcd' } } : { hex: 'ef01' }
+    }) as any
+    try {
+      for (const Target of [CYBER3, APIMVC]) {
+        urls.length = 0
+        expect(await new Target(API_NET.MAIN).getRawTxData('cc'.repeat(32))).to.equal('abcd')
+        expect(urls[0]).to.include('https://www.metalet.space/wallet-api/v4/mvc/tx/raw')
+
+        urls.length = 0
+        expect(await new Target(API_NET.MAIN, 'https://gw.example').getRawTxData('cc'.repeat(32))).to.equal(
+          'ef01'
+        )
+        expect(urls[0]).to.equal(`https://gw.example/tx/${'cc'.repeat(32)}/raw`)
+      }
+    } finally {
+      Net.httpGet = original
+    }
   })
 })

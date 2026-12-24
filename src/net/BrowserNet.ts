@@ -1,5 +1,6 @@
 import { Net } from '.'
 import * as Utils from './utils'
+import { redactHeaders } from './utils'
 type ReqConfig = {
   uri?: string
   method?: string
@@ -86,7 +87,7 @@ export class BrowserNet {
         }
       })
       .catch((err: any) => {
-        console.log('request failed.', reqData)
+        console.log('request failed.', { ...reqData, headers: redactHeaders(reqData.headers) })
         reject(err)
       })
   }

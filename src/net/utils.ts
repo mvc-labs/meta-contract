@@ -1,5 +1,20 @@
 import * as zlib from 'zlib'
 
+const SENSITIVE_HEADER = /authorization|signature|token|secret|key|cookie/i
+
+/**
+ * Copy of request headers with credential bearing values masked, safe to write to logs
+ */
+export function redactHeaders(headers: any) {
+  const redacted = { ...headers }
+  for (const name in redacted) {
+    if (SENSITIVE_HEADER.test(name)) {
+      redacted[name] = '***'
+    }
+  }
+  return redacted
+}
+
 /**
  * Check and invoke callback function
  */
