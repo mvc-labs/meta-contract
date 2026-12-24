@@ -8,6 +8,7 @@ import * as ftProto from '../../src/mcp02/contract-proto/token.proto'
 import * as ftCheckProto from '../../src/mcp02/contract-proto/tokenTransferCheck.proto'
 import * as nftProto from '../../src/mcp01/contract-proto/nft.proto'
 import { TokenFactory } from '../../src/mcp02/contract-factory/token'
+import { BURN_ADDRESS } from '../../src/mcp02/constants'
 
 const VERIFY_FLAGS =
   mvc.Script.Interpreter.SCRIPT_VERIFY_STRICTENC |
@@ -540,5 +541,106 @@ describe('MH-2 NftManager fee change address', () => {
 
     expect(transferArgs.changeAddress.toString()).to.equal(buyerAddr.toString())
     expect(transferArgs.senderPrivateKey.toWIF()).to.equal(sellerWif)
+  })
+})
+
+describe('M-2 FtManager.burn fee utxo keys', () => {
+  const network = API_NET.MAIN
+  const burnAddr = new mvc.Address(BURN_ADDRESS, network)
+
+  /** genesis -> mint 1000 to the holder -> holder sends 600 to the burn address */
+  async function mintAndFundBurnAddress(api: InMemoryApi) {
+    const issuerKey = mvc.PrivateKey.fromRandom(network)
+    const holderKey = mvc.PrivateKey.fromRandom(network)
+    api.addTx(makeFundingTx(issuerKey.toAddress(network), 50_000_000, 241))
+    const ftManager = new FtManager({ network, purse: issuerKey.toWIF(), feeb: 1, debug: true })
+    ;(ftManager as any)._api = api
+    const genRes = await ftManager.genesis({ tokenName: 'B', tokenSymbol: 'B', decimalNum: 8 })
+    await ftManager.mint({
+      sensibleId: genRes.sensibleId,
+      genesisWif: issuerKey.toWIF(),
+      receiverAddress: holderKey.toAddress(network),
+      tokenAmount: '1000',
+    })
+    // broadcast goes to the in-memory api, which the burn below reads the ft utxo from
+    await ftManager.transfer({
+      codehash: genRes.codehash,
+      genesis: genRes.genesis,
+      senderWif: holderKey.toWIF(),
+      receivers: [{ address: burnAddr.toString(), amount: '600' }],
+    })
+    const burnUtxos = await api.getFungibleTokenUnspents(
+      genRes.codehash,
+      genRes.genesis,
+      burnAddr.toString()
+    )
+    expect(burnUtxos.length).to.equal(1)
+    return { ftManager, genRes, burnUtxos }
+  }
+
+  it('burn() honours utxoPrivateKey for fee utxos without wif', async () => {
+    const api = new InMemoryApi(network)
+    const { ftManager, genRes, burnUtxos } = await mintAndFundBurnAddress(api)
+    const payer = mvc.PrivateKey.fromRandom(network)
+    api.addTx(makeFundingTx(payer.toAddress(network), 5_000_000, 242))
+    const feeUtxos = (await api.getUnspents(payer.toAddress(network).toString())) as any[]
+    expect(feeUtxos[0]).to.not.have.property('wif')
+
+    // both transactions go to the in-memory api so the second one can be verified against the first
+    const burnRes = await ftManager.burn({
+      codehash: genRes.codehash,
+      genesis: genRes.genesis,
+      ftUtxos: burnUtxos,
+      utxos: feeUtxos,
+      utxoPrivateKey: payer.toWIF(),
+    })
+    verifyAllInputs(burnRes.routeCheckTx, api.txMap)
+    verifyAllInputs(burnRes.tx, api.txMap)
+
+    let caught: any
+    try {
+      await ftManager.burn({
+        codehash: genRes.codehash,
+        genesis: genRes.genesis,
+        ftUtxos: burnUtxos,
+        utxos: feeUtxos,
+        noBroadcast: true,
+      })
+    } catch (e) {
+      caught = e
+    }
+    expect(caught).to.be.instanceOf(CodeError)
+    expect(caught.message).to.include('No private key detected')
+  })
+
+  it('burn() signs fee inputs from several addresses each with its own key', async () => {
+    const api = new InMemoryApi(network)
+    const { ftManager, genRes, burnUtxos } = await mintAndFundBurnAddress(api)
+    const payerA = mvc.PrivateKey.fromRandom(network)
+    const payerB = mvc.PrivateKey.fromRandom(network)
+    api.addTx(makeFundingTx(payerA.toAddress(network), 5_000_000, 243))
+    api.addTx(makeFundingTx(payerB.toAddress(network), 5_000_000, 244))
+    const feeUtxos = [
+      ...((await api.getUnspents(payerA.toAddress(network).toString())) as any[]).map((v) => ({
+        ...v,
+        wif: payerA.toWIF(),
+      })),
+      ...((await api.getUnspents(payerB.toAddress(network).toString())) as any[]).map((v) => ({
+        ...v,
+        wif: payerB.toWIF(),
+      })),
+    ]
+    expect(feeUtxos.length).to.equal(2)
+
+    const burnRes = await ftManager.burn({
+      codehash: genRes.codehash,
+      genesis: genRes.genesis,
+      ftUtxos: burnUtxos,
+      utxos: feeUtxos,
+    })
+    // the unlock check tx spends both payers, so each input must carry its own signature
+    expect(burnRes.routeCheckTx.inputs.length).to.equal(2)
+    verifyAllInputs(burnRes.routeCheckTx, api.txMap)
+    verifyAllInputs(burnRes.tx, api.txMap)
   })
 })

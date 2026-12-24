@@ -922,7 +922,8 @@ export class FtManager {
   }
 
   private async _pretreatUtxos(
-    paramUtxos?: ParamUtxo[]
+    paramUtxos?: ParamUtxo[],
+    utxoPrivateKey?: string | mvc.PrivateKey
   ): Promise<{ utxos: Utxo[]; utxoPrivateKeys: mvc.PrivateKey[] }> {
     let utxoPrivateKeys = []
     let utxos: Utxo[] = []
@@ -935,7 +936,10 @@ export class FtManager {
         utxoPrivateKeys.push(this.purse.privateKey)
       })
     } else {
-      const privateKeys = resolveUtxoPrivateKeys(paramUtxos)
+      //One key for every fee utxo, or a wif on each of them
+      const privateKeys = utxoPrivateKey
+        ? paramUtxos.map(() => new mvc.PrivateKey(utxoPrivateKey))
+        : resolveUtxoPrivateKeys(paramUtxos)
       utxoPrivateKeys = privateKeys
       paramUtxos = paramUtxos.map((v, index) => ({
         ...v,
@@ -1218,7 +1222,7 @@ export class FtManager {
 
     const version = determineCodehashVersion(codehash)
 
-    let utxoInfo = await this._pretreatUtxos(utxos)
+    let utxoInfo = await this._pretreatUtxos(utxos, utxoPrivateKey)
     if (changeAddress) {
       changeAddress = new mvc.Address(changeAddress, this.network)
     } else {
@@ -1232,7 +1236,7 @@ export class FtManager {
       genesis,
       ftUtxos: ftUtxoInfo.ftUtxos,
       utxos: utxoInfo.utxos,
-      utxoPrivateKey: utxoInfo.utxoPrivateKeys[0],
+      utxoPrivateKeys: utxoInfo.utxoPrivateKeys,
       changeAddress,
       opreturnData,
     })
@@ -2173,7 +2177,7 @@ export class FtManager {
    * @param genesis genesis of the token
    * @param ftUtxos ft utxos to burn(must be transferred to the zero address)
    * @param utxos utxos to pay the fee
-   * @param utxoPrivateKey private keys of the utxos(fee paying utxos)
+   * @param utxoPrivateKeys private keys of the utxos(fee paying utxos), aligned with utxos
    * @param changeAddress the address to receive the change satoshis
    * @param opreturnData opreturn data
    * @private
@@ -2184,7 +2188,7 @@ export class FtManager {
     genesis,
     ftUtxos,
     utxos,
-    utxoPrivateKey,
+    utxoPrivateKeys,
     changeAddress,
     opreturnData,
   }: {
@@ -2192,7 +2196,7 @@ export class FtManager {
     genesis: string
     ftUtxos: FtUtxo[]
     utxos: Utxo[]
-    utxoPrivateKey: mvc.PrivateKey
+    utxoPrivateKeys: mvc.PrivateKey[]
     changeAddress: mvc.Address
     opreturnData?: any
   }) {
@@ -2207,7 +2211,7 @@ export class FtManager {
       )
     }
 
-    if (!utxoPrivateKey) {
+    if (!utxoPrivateKeys.length) {
       throw new CodeError(
         ErrCode.EC_INVALID_ARGUMENT,
         'No private key detected for the utxos, please provide the private key for the utxos '
@@ -2295,8 +2299,8 @@ export class FtManager {
     let unlockCheckChangeOutputIndex = unlockCheckTxComposer.appendChangeOutput(utxos[0].address, this.feeb)
 
     // unlock the fee utxo for unlock check transaction
-    unlockCheckP2pkhInputIndices.forEach((inputIndex) => {
-      unlockCheckTxComposer.unlockP2PKHInput(utxoPrivateKey, inputIndex)
+    unlockCheckP2pkhInputIndices.forEach((inputIndex, idx) => {
+      unlockCheckTxComposer.unlockP2PKHInput(utxoPrivateKeys[idx], inputIndex)
     })
     let unsignSigPlaceHolderSize = 0
 
@@ -2546,8 +2550,9 @@ export class FtManager {
       txComposer.getInput(unlockCheckInputIndex).setScript(unlockingContract.toScript() as mvc.Script)
     }
 
+    // the only p2pkh input spends the change of the unlock check tx, which is paid to utxos[0]
     p2pkhInputIndexs.forEach((inputIndex) => {
-      txComposer.unlockP2PKHInput(utxoPrivateKey, inputIndex)
+      txComposer.unlockP2PKHInput(utxoPrivateKeys[0], inputIndex)
     })
     checkFeeRate(txComposer, this.feeb)
 
