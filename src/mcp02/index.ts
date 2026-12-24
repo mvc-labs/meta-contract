@@ -1420,10 +1420,11 @@ export class FtManager {
             return false
           }
           for (let i = start; i < candidates.length; i++) {
-            if (++visited > maxVisited) return false
             const index = candidates[i]
             const amount = ftUtxos[index].tokenAmount
+            if (i > start && amount.eq(ftUtxos[candidates[i - 1]].tokenAmount)) continue
             if (amount.gt(remaining)) continue
+            if (++visited > maxVisited) return false
             selected.push(index)
             if (search(i + 1, remaining.sub(amount))) return true
             selected.pop()

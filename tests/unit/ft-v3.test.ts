@@ -691,6 +691,13 @@ describe('MCP02 FT v3 SDK & Backward Compatibility (Real MVC VM)', () => {
     ).to.deep.equal([0, 1, 2, 4])
     // Normal single-receiver transfer still prefers the largest input.
     expect(select([makeUtxo('1'), makeUtxo('1'), makeUtxo('1000')], '2', 1)).to.deep.equal([2])
+
+    // Equal-value duplicates must not exhaust the exact-sum search budget.
+    const duplicates = [
+      ...Array.from({ length: 30 }, () => makeUtxo('30')),
+      ...Array.from({ length: 4 }, () => makeUtxo('25')),
+    ]
+    expect(select(duplicates, '100', 10)).to.deep.equal([30, 31, 32, 33])
   })
 
   it('preserves caller order and default change address for multi-address ftUtxos', async () => {
