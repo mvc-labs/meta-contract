@@ -35,7 +35,10 @@ import {
   TokenTransferCheckFactory,
 } from '../../src/mcp02/contract-factory/tokenTransferCheck'
 import { getPreimage, toHex } from '../../src/scryptlib'
-import { sighashType } from '../../src/common/utils'
+import { sighashType, CONTRACT_TYPE } from '../../src/common/utils'
+import { DustCalculator } from '../../src/common/DustCalculator'
+import { SizeTransaction } from '../../src/common/SizeTransaction'
+import { MVC } from '../../src/api/MVC'
 import { addRequiredChangeOutput } from '../../src/helpers/transactionHelpers'
 import {
   TokenUnlockContractCheckFactory,
@@ -1301,5 +1304,104 @@ describe('M-3 fee estimates and missing change output', () => {
     expect(realTokenUnlock).to.be.greaterThan(8000)
     expect(estTokenUnlock).to.be.within(realTokenUnlock, realTokenUnlock + 400)
     expect(estCheckUnlock).to.be.within(realCheckUnlock, realCheckUnlock + 250)
+  })
+})
+
+describe('L-4 / L-6 sizes and return values', () => {
+  const network = API_NET.MAIN
+
+  it('SizeTransaction sizes the varint of large scripts like the transaction serializer', () => {
+    for (const scriptSize of [252, 253, 65535, 65536, 70000]) {
+      // one data push of exactly scriptSize bytes: 0x10000 needed 5 varint bytes, not 4
+      const dataLength = scriptSize - 5
+      const header = Buffer.alloc(5)
+      header[0] = 0x4e
+      header.writeUInt32LE(dataLength, 1)
+      const script = mvc.Script.fromBuffer(Buffer.concat([header, Buffer.alloc(dataLength, 1)]))
+      expect(script.toBuffer().length).to.equal(scriptSize)
+
+      const tx = new mvc.Transaction()
+      tx.version = 10
+      tx.addOutput(new mvc.Transaction.Output({ script, satoshis: 0 }))
+
+      const stx = new SizeTransaction(1, new DustCalculator(300, null))
+      stx.addOutput(scriptSize)
+      expect(stx.getSize()).to.equal(tx.toBuffer().length)
+    }
+  })
+
+  it('getNftSellList returns every ready listing, not just the first', async () => {
+    const original = Net.httpGet
+    Net.httpGet = (async () => [
+      { tokenIndex: '1', txid: '11'.repeat(32), txIndex: 0, address: 'seller-a', price: 1000, isReady: true },
+      { tokenIndex: '2', txid: '22'.repeat(32), txIndex: 0, address: 'seller-b', price: 2000, isReady: true },
+      {
+        tokenIndex: '3',
+        txid: '33'.repeat(32),
+        txIndex: 0,
+        address: 'seller-c',
+        price: 3000,
+        isReady: false,
+      },
+    ]) as any
+    try {
+      const list = await new MVC(API_NET.MAIN).getNftSellList('aa'.repeat(20), 'bb'.repeat(20))
+      expect(list.map((v) => v.tokenIndex)).to.deep.equal(['1', '2'])
+    } finally {
+      Net.httpGet = original
+    }
+  })
+
+  it('NftManager tags a transferred nft input as BCP01_NFT and returns a txid string from a fee estimate', async () => {
+    const api = new InMemoryApi(network)
+    const issuer = mvc.PrivateKey.fromRandom(network)
+    const receiver = mvc.PrivateKey.fromRandom(network).toAddress(network)
+    api.addTx(makeFundingTx(issuer.toAddress(network), 20_000_000, 291))
+    const manager = new NftManager({ purse: issuer.toWIF(), network, apiTarget: 0 as any, feeb: 1 })
+    ;(manager as any)._api = api
+    // two in the supply so that a genesis utxo is left for the fee estimate of a second mint
+    const genRes = await manager.genesis({ totalSupply: '2' })
+    const mintRes = await manager.mint({
+      sensibleId: genRes.sensibleId,
+      metaTxId: '11'.repeat(32),
+      metaOutputIndex: 0,
+    })
+
+    const feeUtxos = (await api.getUnspents(issuer.toAddress(network).toString())).map((v: any) => ({
+      ...v,
+      wif: issuer.toWIF(),
+    }))
+    const { utxos, utxoPrivateKeys } = await prepareUtxos(
+      (manager as any).purse,
+      api as any,
+      network,
+      feeUtxos
+    )
+    const { txComposer } = await (manager as any).createTransferTx({
+      utxos,
+      utxoPrivateKeys,
+      genesis: genRes.genesis,
+      codehash: genRes.codehash,
+      tokenIndex: mintRes.tokenIndex,
+      senderPrivateKey: issuer,
+      receiverAddress: receiver,
+    })
+    expect(txComposer.sigHashList[0]).to.include({ inputIndex: 0, contractType: CONTRACT_TYPE.BCP01_NFT })
+
+    const feeInfo = await (manager as any).createMintTx({
+      version: 3,
+      genesisPrivateKey: issuer,
+      utxos,
+      utxoPrivateKeys,
+      sensibleId: genRes.sensibleId,
+      metaTxId: '11'.repeat(32),
+      metaOutputIndex: 1,
+      opreturnData: '',
+      receiverAddress: receiver,
+      changeAddress: issuer.toAddress(network),
+      calcFee: true,
+    })
+    expect(feeInfo.txid).to.be.a('string')
+    expect(feeInfo.fee).to.be.greaterThan(0)
   })
 })

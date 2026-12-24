@@ -405,7 +405,7 @@ export class MVC implements ApiBase {
         sellerAddress: v.address,
         satoshisPrice: v.price,
         price: v.price,
-      }))[0]
+      }))
     return ret
   }
 

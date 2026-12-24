@@ -5,9 +5,9 @@ function getVariableSize(n: number) {
   } else if (n < 0x10000) {
     return 2 + 1
   } else if (n < 0x100000000) {
-    return 3 + 1
-  } else if (n < 0x10000000000000000) {
     return 4 + 1
+  } else if (n < 0x10000000000000000) {
+    return 8 + 1
   }
 }
 

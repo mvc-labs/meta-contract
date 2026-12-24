@@ -2119,7 +2119,7 @@ export class NftManager {
       txComposer,
       nftInput,
       nftAddress,
-      CONTRACT_TYPE.BCP01_NFT_GENESIS
+      CONTRACT_TYPE.BCP01_NFT
     )
 
     // 1.5 prevouts添加nft utxo
@@ -2240,7 +2240,7 @@ export class NftManager {
     if (calcFee) {
       return {
         fee: estimateSatoshis,
-        txid: txComposer.getTxId,
+        txid: txComposer.getTxId(),
         txHex: txComposer.getRawHex(),
         tx: txComposer.getTx(),
       }
