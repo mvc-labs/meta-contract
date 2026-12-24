@@ -98,6 +98,18 @@ function determineCodehashVersion(codehash: string) {
   return determineNftCodehashVersion(codehash)
 }
 
+// Contract codehashes whose outputs the SDK treats as NFT: the v2/v3 token and genesis
+// contracts plus the legacy v1 token contract
+export function getValidNftCodeHashArray(): string[] {
+  return [
+    ContractUtil.tokenCodeHashV3,
+    ContractUtil.tokenGenesisCodeHashV3,
+    ContractUtil.tokenCodeHash,
+    ContractUtil.tokenGenesisCodeHash,
+    'e205939ad9956673ce7da9fbd40514b30f66dc35',
+  ]
+}
+
 type Purse = {
   privateKey: mvc.PrivateKey
   address: mvc.Address
@@ -3005,13 +3017,18 @@ export class NftManager {
     if (!hasProtoFlag(scriptBuf) || getProtoType(scriptBuf) !== PROTO_TYPE.NFT) {
       return null
     }
+    // Anyone can append the proto flag to arbitrary data, so only an output of a known
+    // contract is an NFT (MH-1)
+    const codehash = nftProto.getQueryCodehash(scriptBuf)
+    if (!getValidNftCodeHashArray().includes(codehash)) {
+      return null
+    }
     const dataPart = nftProto.parseDataPart(scriptBuf)
     const nftAddress = mvc.Address.fromPublicKeyHash(
       Buffer.from(dataPart.nftAddress, 'hex'),
       network
     ).toString()
     const genesis = nftProto.getQueryGenesis(scriptBuf)
-    const codehash = nftProto.getQueryCodehash(scriptBuf)
     const sensibleId = nftProto.getQuerySensibleID(scriptBuf)
     return {
       codehash,

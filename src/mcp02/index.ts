@@ -71,18 +71,26 @@ function checkParamGenesis(genesis) {
 
 export { ContractUtil }
 
+// Contract codehashes whose outputs the SDK treats as FT: the v2/v3 token and genesis contracts
+// plus the legacy v1 token contracts that are still accepted for transfers
+export function getValidFtCodeHashArray(): string[] {
+  return [
+    ContractUtil.tokenCodeHashV3,
+    ContractUtil.tokenGenesisCodeHashV3,
+    ContractUtil.tokenCodeHash,
+    ContractUtil.tokenGenesisCodeHash,
+    '57344f46cc0d0c8dfea7af3300b1b3a0f4216c04',
+    'a2421f1e90c6048c36745edd44fad682e8644693',
+    'e205939ad9956673ce7da9fbd40514b30f66dc35',
+    'c9cc7bbd1010b44873959a8b1a2bcedeb62302b7',
+  ]
+}
+
 function checkParamCodehash(codehash) {
   $.checkArgument(_.isString(codehash), 'Invalid Argument: codehash should be a string')
   $.checkArgument(codehash.length == 40, `Invalid Argument: codehash.length must be 40`)
   $.checkArgument(
-    codehash == ContractUtil.tokenCodeHashV3 ||
-      codehash == ContractUtil.tokenGenesisCodeHashV3 ||
-      codehash == ContractUtil.tokenCodeHash ||
-      codehash == ContractUtil.tokenGenesisCodeHash ||
-      codehash === '57344f46cc0d0c8dfea7af3300b1b3a0f4216c04' ||
-      codehash === 'a2421f1e90c6048c36745edd44fad682e8644693' ||
-      codehash === 'e205939ad9956673ce7da9fbd40514b30f66dc35' ||
-      codehash === 'c9cc7bbd1010b44873959a8b1a2bcedeb62302b7',
+    getValidFtCodeHashArray().includes(codehash),
     `a valid codehash should be ${ContractUtil.tokenCodeHashV3} (v3) or ${ContractUtil.tokenCodeHash} (v2), but the provided is ${codehash} `
   )
 }
@@ -2910,13 +2918,18 @@ export class FtManager {
     if (!hasProtoFlag(scriptBuf)) {
       return null
     }
+    // Anyone can append the proto flag to arbitrary data, so only an output of a known
+    // contract is an FT (MH-1)
+    const codehash = ftProto.getQueryCodehash(scriptBuf)
+    if (!getValidFtCodeHashArray().includes(codehash)) {
+      return null
+    }
     const dataPart = ftProto.parseDataPart(scriptBuf)
     const tokenAddress = mvc.Address.fromPublicKeyHash(
       Buffer.from(dataPart.tokenAddress, 'hex'),
       network
     ).toString()
     const genesis = ftProto.getQueryGenesis(scriptBuf)
-    const codehash = ftProto.getQueryCodehash(scriptBuf)
     const sensibleId = ftProto.getQuerySensibleID(scriptBuf)
     return {
       codehash,

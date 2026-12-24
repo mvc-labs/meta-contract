@@ -3,6 +3,7 @@ import {
   ContractUtil as NftContractUtil,
   FROZEN_NFT_V3_CODEHASHES,
   determineNftCodehashVersion,
+  getValidNftCodeHashArray,
 } from './mcp01'
 import {
   NftMarketV2Sdk,
@@ -12,7 +13,12 @@ import {
   MarketV2Common,
   MarketV2Artifacts,
 } from './mcp01/market-v2'
-import { FtManager, ContractUtil as FtContractUtil, determineCodehashVersion } from './mcp02'
+import {
+  FtManager,
+  ContractUtil as FtContractUtil,
+  determineCodehashVersion,
+  getValidFtCodeHashArray,
+} from './mcp02'
 import { FROZEN_FT_V3_CODEHASHES } from './mcp02/contractUtil'
 
 import * as mvc from './mvc'
@@ -39,6 +45,8 @@ export {
   FROZEN_FT_V3_CODEHASHES,
   determineNftCodehashVersion,
   determineCodehashVersion,
+  getValidNftCodeHashArray,
+  getValidFtCodeHashArray,
   NftMarketV2Sdk,
   NftSellSpaceV2Proto,
   NftSellFtV2Proto,

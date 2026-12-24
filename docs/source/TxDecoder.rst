@@ -25,6 +25,12 @@ decodeOutput
 
 Decode transaction output
 
+An output is decoded as ``SENSIBLE_FT`` / ``SENSIBLE_NFT`` only when the ``metacontract``
+flag is followed by a matching proto type **and** the contract codehash of the script is one
+of the contracts shipped with the SDK (``getValidFtCodeHashArray`` /
+``getValidNftCodeHashArray``). Any other script, such as an ``OP_RETURN`` carrying a forged
+protocol suffix, is never reported as a token.
+
 ----------
 Parameters
 ----------

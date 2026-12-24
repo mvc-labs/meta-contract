@@ -1,6 +1,20 @@
 import { expect } from 'chai'
-import { FtManager, NftManager, NftContractUtil, mvc, API_NET, TxComposer } from '../../src'
+import {
+  FtManager,
+  NftManager,
+  NftContractUtil,
+  mvc,
+  API_NET,
+  TxComposer,
+  TxDecoder,
+  OutputType,
+  getValidFtCodeHashArray,
+  getValidNftCodeHashArray,
+  FROZEN_FT_V3_CODEHASHES,
+  FROZEN_NFT_V3_CODEHASHES,
+} from '../../src'
 import { CodeError, ErrCode } from '../../src/common/error'
+import { getProtoType, hasProtoFlag, PROTO_TYPE } from '../../src/common/protoheader'
 import { prepareUtxos, resolveUtxoPrivateKeys } from '../../src/helpers/transactionHelpers'
 import * as TokenUtil from '../../src/common/tokenUtil'
 import * as BN from '../../src/bn.js'
@@ -642,5 +656,84 @@ describe('M-2 FtManager.burn fee utxo keys', () => {
     expect(burnRes.routeCheckTx.inputs.length).to.equal(2)
     verifyAllInputs(burnRes.routeCheckTx, api.txMap)
     verifyAllInputs(burnRes.tx, api.txMap)
+  })
+})
+
+describe('MH-1 / L-3 decoder codehash whitelist', () => {
+  const network = API_NET.MAIN
+
+  /** OP_TRUE OP_RETURN <data> (or a plain OP_RETURN <data>) carrying the tail of a real token script */
+  function forgedOutput(tail: Buffer, opReturnOnly: boolean) {
+    const script = Buffer.concat([
+      Buffer.from(opReturnOnly ? [0x6a, 0x4c, tail.length] : [0x51, 0x6a, 0x4c, tail.length]),
+      tail,
+    ])
+    return new mvc.Transaction.Output({ script: mvc.Script.fromBuffer(script), satoshis: 0 })
+  }
+
+  it('TxDecoder only decodes outputs of known contracts as tokens', async () => {
+    const api = new InMemoryApi(network)
+    const issuer = mvc.PrivateKey.fromRandom(network)
+    api.addTx(makeFundingTx(issuer.toAddress(network), 50_000_000, 251))
+    const receiver = mvc.PrivateKey.fromRandom(network).toAddress(network)
+
+    const ftManager = new FtManager({ network, purse: issuer.toWIF(), feeb: 1 })
+    ;(ftManager as any)._api = api
+    const ftGen = await ftManager.genesis({ tokenName: 'D', tokenSymbol: 'D', decimalNum: 8 })
+    const ftMint = await ftManager.mint({
+      sensibleId: ftGen.sensibleId,
+      genesisWif: issuer.toWIF(),
+      receiverAddress: receiver,
+      tokenAmount: '1000',
+    })
+    const nftManager = new NftManager({ purse: issuer.toWIF(), network, apiTarget: 0 as any, feeb: 1 })
+    ;(nftManager as any)._api = api
+    // two in the supply, so the mint carries a continuation genesis at [0] and the NFT at [1]
+    const nftGen = await nftManager.genesis({ totalSupply: '2' })
+    const nftMint = await nftManager.mint({
+      sensibleId: nftGen.sensibleId,
+      metaTxId: '11'.repeat(32),
+      metaOutputIndex: 0,
+      receiverAddress: receiver,
+    })
+
+    // genuine outputs keep decoding
+    expect(TxDecoder.decodeOutput(ftMint.tx.outputs[1], network).type).to.equal(OutputType.SENSIBLE_FT)
+    expect(TxDecoder.decodeOutput(nftMint.tx.outputs[1], network).type).to.equal(OutputType.SENSIBLE_NFT)
+    expect(TxDecoder.decodeOutput(ftMint.tx.outputs[0], network).type).to.equal(OutputType.SENSIBLE_FT) // genesis
+    expect(TxDecoder.decodeOutput(nftGen.tx.outputs[0], network).type).to.equal(OutputType.SENSIBLE_NFT) // genesis
+
+    // FT payload copied from the mint above with the amount pumped up (the audit's 174 byte sample)
+    const ftScript = ftMint.tx.outputs[1].script.toBuffer()
+    const ftTail = Buffer.from(ftScript.subarray(ftScript.length - 170))
+    ftTail.writeUInt32LE(999999999, 170 - 89) // low half of the tokenAmount slot, the high half stays zero
+    expect(hasProtoFlag(ftTail)).to.equal(true)
+    expect(getProtoType(ftTail)).to.equal(PROTO_TYPE.FT)
+    const ftForged = forgedOutput(ftTail, false)
+    expect(ftForged.script.toBuffer().length).to.equal(174)
+    // before the fix this decoded as an FT output worth 999999999 of the same token
+    expect(TxDecoder.decodeOutput(ftForged, network).type).to.equal(OutputType.UNKNOWN)
+    expect(FtManager.parseTokenScript(ftForged.script.toBuffer(), network)).to.equal(null)
+    // a bare OP_RETURN carrying the same payload is not a token either
+    expect(TxDecoder.decodeOutput(forgedOutput(ftTail, true), network).type).to.equal(OutputType.UNKNOWN)
+
+    // same for NFT
+    const nftScript = nftMint.tx.outputs[1].script.toBuffer()
+    const nftTail = Buffer.from(nftScript.subarray(nftScript.length - 155))
+    expect(getProtoType(nftTail)).to.equal(PROTO_TYPE.NFT)
+    expect(TxDecoder.decodeOutput(forgedOutput(nftTail, false), network).type).to.equal(OutputType.UNKNOWN)
+    expect(NftManager.parseTokenScript(forgedOutput(nftTail, false).script.toBuffer(), network)).to.equal(null)
+  })
+
+  it('the whitelists cover the frozen v3 contracts and the accepted legacy codehashes', () => {
+    expect(getValidFtCodeHashArray()).to.include.members([
+      FROZEN_FT_V3_CODEHASHES.tokenCodeHash,
+      FROZEN_FT_V3_CODEHASHES.tokenGenesisCodeHash,
+      '57344f46cc0d0c8dfea7af3300b1b3a0f4216c04',
+    ])
+    expect(getValidNftCodeHashArray()).to.include.members([
+      FROZEN_NFT_V3_CODEHASHES.tokenCodeHash,
+      FROZEN_NFT_V3_CODEHASHES.tokenGenesisCodeHash,
+    ])
   })
 })
