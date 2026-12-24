@@ -226,6 +226,7 @@ type FtUtxo = {
     preTxId?: string
     preOutputIndex?: number
     preTxHex?: string
+    prevInputIndex?: number
     txInputsCount?: number
     txOutputsCount?: number
   }
@@ -615,8 +616,8 @@ export class FtManager {
       opreturnScriptHex = txComposer.getOutput(opreturnOutputIndex).script.toHex()
     }
 
-    const prevInputIndex = 0 // TODO: 0?
     const genesisTx = genesisUtxo.satotxInfo.tx as mvc.Transaction
+    const prevInputIndex = genesisUtxo.satotxInfo.prevInputIndex
     const inputRes = TokenUtil.getTxInputProof(genesisTx, prevInputIndex)
     const genesisTxInputProof = new TxInputProof(inputRes[0])
     const genesisTxHeader = inputRes[1] as Bytes // TODO:
@@ -748,8 +749,24 @@ export class FtManager {
 
     let txHex = await this.api.getRawTxData(genesisUtxo.txId)
     const tx = new mvc.Transaction(txHex)
-    let preTxId = tx.inputs[0].prevTxId.toString('hex')
-    let preOutputIndex = tx.inputs[0].outputIndex
+    //The genesis input of the tx is not necessarily its first input
+    let prevInputIndex = 0
+    tx.inputs.find((input, inputIndex) => {
+      let script = new mvc.Script(input.script)
+      if (script.chunks.length > 0) {
+        const lockingScriptBuf = TokenUtil.getLockingScriptFromPreimage(script.chunks[0].buf)
+        if (
+          lockingScriptBuf &&
+          ftProto.getQueryCodehash(lockingScriptBuf) == genesisContract.getCodeHash()
+        ) {
+          prevInputIndex = inputIndex
+          return true
+        }
+      }
+    })
+    const genesisTxInput = tx.inputs[prevInputIndex]
+    let preTxId = genesisTxInput.prevTxId.toString('hex')
+    let preOutputIndex = genesisTxInput.outputIndex
     let preTxHex = await this.api.getRawTxData(preTxId)
     genesisUtxo.satotxInfo = {
       txId: genesisUtxo.txId,
@@ -759,6 +776,7 @@ export class FtManager {
       preOutputIndex,
       preTxHex,
       tx,
+      prevInputIndex,
     }
 
     let output = tx.outputs[genesisUtxo.outputIndex]

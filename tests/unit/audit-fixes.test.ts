@@ -40,6 +40,7 @@ import { DustCalculator } from '../../src/common/DustCalculator'
 import { SizeTransaction } from '../../src/common/SizeTransaction'
 import { MVC } from '../../src/api/MVC'
 import { addRequiredChangeOutput } from '../../src/helpers/transactionHelpers'
+import * as txHelpers from '../../src/helpers/transactionHelpers'
 import {
   TokenUnlockContractCheckFactory,
   TOKEN_UNLOCK_TYPE,
@@ -1403,5 +1404,58 @@ describe('L-4 / L-6 sizes and return values', () => {
     })
     expect(feeInfo.txid).to.be.a('string')
     expect(feeInfo.fee).to.be.greaterThan(0)
+  })
+})
+
+describe('L-2 genesis input index of a mint tx', () => {
+  const network = API_NET.MAIN
+
+  it('mint() proves the genesis input of the previous mint tx wherever it sits, not only at index 0', async () => {
+    const api = new InMemoryApi(network)
+    const issuer = mvc.PrivateKey.fromRandom(network)
+    const receiver = mvc.PrivateKey.fromRandom(network).toAddress(network)
+    api.addTx(makeFundingTx(issuer.toAddress(network), 50_000_000, 211))
+
+    const ftManager = new FtManager({ network, purse: issuer.toWIF(), feeb: 1, debug: true })
+    ;(ftManager as any)._api = api
+    const { sensibleId, txid: genesisTxId } = await ftManager.genesis({
+      tokenName: 'L2',
+      tokenSymbol: 'L2',
+      decimalNum: 8,
+    })
+    const mintArgs = { sensibleId, genesisWif: issuer.toWIF(), receiverAddress: receiver.toString() }
+
+    // Mint tooling other than this SDK may pay the fee with inputs placed before the genesis input.
+    // Compose such a first mint by adding the fee inputs ahead of the genesis input.
+    const feeUtxos = (await api.getUnspents(issuer.toAddress(network).toString())).map((v: any) => ({
+      ...v,
+      wif: issuer.toWIF(),
+    }))
+    const realAddContractInput = txHelpers.addContractInput
+    const realAddP2PKHInputs = txHelpers.addP2PKHInputs
+    ;(txHelpers as any).addContractInput = (composer: TxComposer, utxo: any, address: string, type: any) => {
+      realAddP2PKHInputs(composer, feeUtxos as any)
+      return realAddContractInput(composer, utxo, address, type)
+    }
+    ;(txHelpers as any).addP2PKHInputs = (composer: TxComposer, utxos: any[]) => utxos.map((_, i) => i)
+    let foreignMint: mvc.Transaction
+    try {
+      foreignMint = (await ftManager.mint({ ...mintArgs, tokenAmount: '1000', utxos: feeUtxos as any })).tx
+    } finally {
+      ;(txHelpers as any).addContractInput = realAddContractInput
+      ;(txHelpers as any).addP2PKHInputs = realAddP2PKHInputs
+    }
+    expect(foreignMint.inputs.length).to.equal(2)
+    expect(foreignMint.inputs[0].script.isPublicKeyHashIn()).to.equal(true)
+    expect(foreignMint.inputs[1].prevTxId.toString('hex')).to.equal(genesisTxId)
+    verifyAllInputs(foreignMint, api.txMap)
+
+    // the reissued genesis was created by a tx whose genesis input sits at index 1
+    const second = await ftManager.mint({ ...mintArgs, tokenAmount: '2000' })
+    verifyAllInputs(second.tx, api.txMap)
+
+    // a mint composed by the sdk keeps the genesis input first and keeps working the same way
+    const third = await ftManager.mint({ ...mintArgs, tokenAmount: '3000' })
+    verifyAllInputs(third.tx, api.txMap)
   })
 })
