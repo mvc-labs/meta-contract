@@ -43,7 +43,7 @@ export class TxComposer {
         input.output = new mvc.Transaction.Output(composerObj.txPrevOutputs[index])
       }
 
-      tx.addInput(new mvc.Transaction.Input(v))
+      tx.addInput(input)
     })
     txObj.outputs.forEach((v) => {
       tx.addOutput(new mvc.Transaction.Output(v))

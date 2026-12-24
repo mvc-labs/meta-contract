@@ -758,3 +758,27 @@ describe('M-1 TxComposer.clearChangeOutput', () => {
     expect(composer.getOutput(businessOutputIndex).satoshis).to.equal(1000)
   })
 })
+
+describe('L-5 TxComposer.deserialize', () => {
+  it('restores the previous outputs from txPrevOutputs when the inputs carry none', () => {
+    const network = API_NET.MAIN
+    const key = mvc.PrivateKey.fromRandom(network)
+    const address = key.toAddress(network)
+    const composer = new TxComposer()
+    composer.appendP2PKHInput({ address, satoshis: 1234, txId: '00'.repeat(31) + '41', outputIndex: 3 })
+    composer.appendP2PKHOutput({ address, satoshis: 1000 })
+
+    const roundTrip = TxComposer.deserialize(composer.serialize())
+    expect(roundTrip.getInput(0).output.satoshis).to.equal(1234)
+
+    // serialized data produced elsewhere may only provide txPrevOutputs
+    const obj = JSON.parse(composer.serialize())
+    delete obj.tx.inputs[0].output
+    const fromPrevOutputs = TxComposer.deserialize(JSON.stringify(obj))
+    expect(fromPrevOutputs.getInput(0).output.satoshis).to.equal(1234)
+    expect(fromPrevOutputs.getInput(0).output.script.toAddress(network).toString()).to.equal(
+      address.toString()
+    )
+    expect(fromPrevOutputs.getUnspentValue()).to.equal(234)
+  })
+})
