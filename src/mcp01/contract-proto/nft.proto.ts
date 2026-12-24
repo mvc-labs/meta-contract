@@ -3,7 +3,7 @@ import * as proto from '../../common/protoheader'
 import * as Utils from '../../common/utils'
 import { toHex } from '../../scryptlib'
 import BN = require('../../bn.js')
-import { buildScriptData } from '../../common/tokenUtil'
+import { buildScriptData, getUInt64BufFromBN } from '../../common/tokenUtil'
 export type MetaidOutpoint = {
   txid: string
   index: number
@@ -158,17 +158,12 @@ export function newDataPart({
 
   let totalSupplyBuf = Buffer.alloc(TOTAL_SUPPLY_LEN, 0)
   if (totalSupply) {
-    totalSupplyBuf = totalSupply
-      .toBuffer({ endian: 'little', size: TOTAL_SUPPLY_LEN })
-      .slice(0, TOTAL_SUPPLY_LEN)
+    totalSupplyBuf = getUInt64BufFromBN(totalSupply)
   }
 
   let tokenIndexBuf = Buffer.alloc(TOKEN_INDEX_LEN, 0)
   if (tokenIndex) {
-    tokenIndexBuf = tokenIndex.toBuffer({
-      endian: 'little',
-      size: TOKEN_INDEX_LEN,
-    })
+    tokenIndexBuf = getUInt64BufFromBN(tokenIndex)
   }
 
   const genesisHashBuf = Buffer.alloc(GENESIS_HASH_LEN, 0)

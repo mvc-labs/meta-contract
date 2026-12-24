@@ -23,7 +23,7 @@ export function newDataPart(dataPart: FormatedDataPart): Buffer {
   dataPart.receiverTokenAmountArray.forEach((tokenAmount) => {
     receiverTokenAmountArrayBuf = Buffer.concat([
       receiverTokenAmountArrayBuf,
-      tokenAmount.toBuffer({ endian: 'little', size: 8 }),
+      TokenUtil.getUInt64BufFromBN(tokenAmount),
     ])
   })
   let receiverArrayBuf = Buffer.alloc(0)

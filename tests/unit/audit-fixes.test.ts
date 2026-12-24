@@ -1,0 +1,318 @@
+import { expect } from 'chai'
+import { FtManager, NftManager, NftContractUtil, mvc, API_NET } from '../../src'
+import { CodeError, ErrCode } from '../../src/common/error'
+import * as TokenUtil from '../../src/common/tokenUtil'
+import * as BN from '../../src/bn.js'
+import * as ftProto from '../../src/mcp02/contract-proto/token.proto'
+import * as ftCheckProto from '../../src/mcp02/contract-proto/tokenTransferCheck.proto'
+import * as nftProto from '../../src/mcp01/contract-proto/nft.proto'
+import { TokenFactory } from '../../src/mcp02/contract-factory/token'
+
+const VERIFY_FLAGS =
+  mvc.Script.Interpreter.SCRIPT_VERIFY_STRICTENC |
+  mvc.Script.Interpreter.SCRIPT_VERIFY_DERSIG |
+  mvc.Script.Interpreter.SCRIPT_VERIFY_LOW_S |
+  mvc.Script.Interpreter.SCRIPT_VERIFY_MINIMALDATA |
+  mvc.Script.Interpreter.SCRIPT_VERIFY_NULLFAIL |
+  mvc.Script.Interpreter.SCRIPT_ENABLE_SIGHASH_FORKID |
+  mvc.Script.Interpreter.SCRIPT_ENABLE_MAGNETIC_OPCODES |
+  mvc.Script.Interpreter.SCRIPT_ENABLE_MONOLITH_OPCODES
+
+const UINT64_MAX = '18446744073709551615' // 2^64 - 1
+const UINT64_OVERFLOW = '18446744073709551616' // 2^64
+const UINT64_MAX_PLUS_99 = '18446744073709551715' // the audit's "silently truncated to 99" sample
+
+function verifyAllInputs(tx: mvc.Transaction, txMap: Map<string, mvc.Transaction>) {
+  for (let i = 0; i < tx.inputs.length; i++) {
+    const input = tx.inputs[i]
+    const prevTx = txMap.get(input.prevTxId.toString('hex'))
+    const prevOut = prevTx!.outputs[input.outputIndex]
+    const interpreter = new mvc.Script.Interpreter()
+    const ok = interpreter.verify(
+      input.script,
+      prevOut.script,
+      tx,
+      i,
+      VERIFY_FLAGS,
+      new mvc.crypto.BN(prevOut.satoshis)
+    )
+    expect(ok, `Input ${i} of tx ${tx.id} failed MVC VM: ${interpreter.errstr}`).to.equal(true)
+  }
+}
+
+function expectInvalidArgument(fn: () => any, part: string) {
+  expect(fn).to.throw(CodeError)
+  try {
+    fn()
+  } catch (e) {
+    expect((e as CodeError).code).to.equal(ErrCode.EC_INVALID_ARGUMENT)
+    expect((e as CodeError).message).to.include(part)
+  }
+}
+
+async function expectInvalidArgumentAsync(promise: Promise<any>, part: string) {
+  let caught: any
+  try {
+    await promise
+  } catch (e) {
+    caught = e
+  }
+  expect(caught, 'expected the promise to reject').to.be.instanceOf(CodeError)
+  expect(caught.code).to.equal(ErrCode.EC_INVALID_ARGUMENT)
+  expect(caught.message).to.include(part)
+}
+
+/**
+ * In-memory mock API so the managers run end-to-end with zero network calls.
+ */
+class InMemoryApi {
+  txMap = new Map<string, mvc.Transaction>()
+  spentSet = new Set<string>()
+  network: API_NET
+
+  constructor(network: API_NET = API_NET.MAIN) {
+    this.network = network
+  }
+
+  addTx(tx: mvc.Transaction) {
+    this.txMap.set(tx.id, tx)
+    for (const inp of tx.inputs) {
+      this.spentSet.add(`${inp.prevTxId.toString('hex')}:${inp.outputIndex}`)
+    }
+  }
+
+  async broadcast(txHex: string) {
+    const tx = new mvc.Transaction(txHex)
+    this.addTx(tx)
+    return tx.id
+  }
+
+  async getRawTxData(txid: string): Promise<string> {
+    const tx = this.txMap.get(txid)
+    if (!tx) throw new Error(`InMemoryApi: tx not found ${txid}`)
+    return tx.serialize(true)
+  }
+
+  private unspents(filter: (script: mvc.Script) => boolean) {
+    const out: { txId: string; outputIndex: number; script: mvc.Script; satoshis: number }[] = []
+    for (const [txId, tx] of this.txMap.entries()) {
+      tx.outputs.forEach((o, outputIndex) => {
+        if (this.spentSet.has(`${txId}:${outputIndex}`)) return
+        if (filter(o.script)) out.push({ txId, outputIndex, script: o.script, satoshis: o.satoshis })
+      })
+    }
+    return out
+  }
+
+  async getUnspents(address: string) {
+    return this.unspents((s) => s.isPublicKeyHashOut())
+      .filter((v) => v.script.toAddress(this.network).toString() === address)
+      .map((v) => ({ ...v, address }))
+  }
+
+  async getFungibleTokenUnspents(codehash: string, genesis: string, address: string) {
+    return this.unspents((s) => Boolean(FtManager.parseTokenScript(s.toBuffer(), this.network)))
+      .map((v) => ({ ...v, parsed: FtManager.parseTokenScript(v.script.toBuffer(), this.network)! }))
+      .filter(
+        (v) =>
+          v.parsed.codehash === codehash &&
+          v.parsed.genesis === genesis &&
+          v.parsed.tokenAddress === address
+      )
+      .map((v) => ({
+        txId: v.txId,
+        outputIndex: v.outputIndex,
+        tokenAddress: address,
+        tokenAmount: v.parsed.tokenAmount.toString(10),
+      }))
+  }
+
+  async getNonFungibleTokenUnspents(codehash: string, genesis: string, address: string) {
+    return this.unspents((s) => Boolean(NftManager.parseTokenScript(s.toBuffer(), this.network)))
+      .map((v) => ({ ...v, parsed: NftManager.parseTokenScript(v.script.toBuffer(), this.network)! }))
+      .filter(
+        (v) =>
+          v.parsed.codehash === codehash &&
+          v.parsed.genesis === genesis &&
+          v.parsed.nftAddress === address
+      )
+      .map((v) => ({
+        txId: v.txId,
+        outputIndex: v.outputIndex,
+        tokenAddress: address,
+        tokenIndex: v.parsed.tokenIndex.toString(10),
+      }))
+  }
+
+  async getFungibleTokenBalance() {
+    return { balance: '0', pendingBalance: '0', utxoCount: 0, decimal: 0 }
+  }
+}
+
+function makeFundingTx(address: mvc.Address, satoshis: number, nonce: number): mvc.Transaction {
+  const tx = new mvc.Transaction()
+  tx.version = 10
+  const dummyPrevId = Buffer.alloc(32, 0)
+  dummyPrevId.writeUInt32LE(nonce, 0)
+  tx.addInput(
+    new mvc.Transaction.Input({
+      prevTxId: dummyPrevId.toString('hex'),
+      outputIndex: 0,
+      script: mvc.Script.empty(),
+    }),
+    mvc.Script.buildPublicKeyHashOut(address),
+    satoshis + 1000
+  )
+  tx.addOutput(
+    new mvc.Transaction.Output({
+      script: mvc.Script.buildPublicKeyHashOut(address),
+      satoshis,
+    })
+  )
+  return tx
+}
+
+function ftTokenScript(tokenAmount: BN): Buffer {
+  const token = TokenFactory.getDummyInstance(3)
+  token.setFormatedDataPart({
+    tokenName: 'T',
+    tokenSymbol: 'T',
+    decimalNum: 8,
+    tokenAddress: '11'.repeat(20),
+    tokenAmount,
+    genesisHash: '00'.repeat(20),
+    sensibleID: { txid: '00'.repeat(32), index: 0 },
+  })
+  return (token.lockingScript as mvc.Script).toBuffer()
+}
+
+describe('H-1/H-2/H-3 uint64 amount validation', () => {
+  const network = API_NET.MAIN
+
+  it('getUInt64BufFromBN encodes the full uint64 range as exactly 8 bytes and rejects the rest', () => {
+    expect(TokenUtil.getUInt64BufFromBN(new BN(0)).toString('hex')).to.equal('00'.repeat(8))
+    expect(TokenUtil.getUInt64BufFromBN(new BN(UINT64_MAX)).toString('hex')).to.equal('ff'.repeat(8))
+    expectInvalidArgument(() => TokenUtil.getUInt64BufFromBN(new BN(UINT64_OVERFLOW)), 'uint64')
+    expectInvalidArgument(() => TokenUtil.getUInt64BufFromBN(new BN(UINT64_MAX_PLUS_99)), 'uint64')
+    expectInvalidArgument(() => TokenUtil.getUInt64BufFromBN(new BN(-5)), 'uint64')
+  })
+
+  it('parseTokenAmount accepts strict decimal integers within uint64 only', () => {
+    expect(TokenUtil.parseTokenAmount(' 1000 ', 'tokenAmount').toString(10)).to.equal('1000')
+    expect(TokenUtil.parseTokenAmount(UINT64_MAX, 'tokenAmount').toString(10)).to.equal(UINT64_MAX)
+    for (const dirty of ['100.5', 'abc', '1e3', '-5', '0', '0x10', '']) {
+      expectInvalidArgument(() => TokenUtil.parseTokenAmount(dirty, 'tokenAmount'), 'tokenAmount')
+    }
+    expectInvalidArgument(
+      () => TokenUtil.parseTokenAmount(UINT64_OVERFLOW, 'tokenAmount'),
+      'uint64 maximum'
+    )
+    expectInvalidArgument(
+      () => TokenUtil.parseTokenAmount(UINT64_MAX_PLUS_99, 'tokenAmount'),
+      'uint64 maximum'
+    )
+  })
+
+  it('H-2: token proto keeps the fixed-width layout across the whole uint64 range', () => {
+    const scriptBuf = ftTokenScript(new BN(1))
+    const address = Buffer.alloc(20, 1)
+
+    const maxScript = ftProto.getNewTokenScript(scriptBuf, address, new BN(UINT64_MAX))
+    expect(maxScript.length).to.equal(scriptBuf.length)
+    expect(ftProto.getTokenAmount(maxScript).toString(10)).to.equal(UINT64_MAX)
+    expectInvalidArgument(
+      () => ftProto.getNewTokenScript(scriptBuf, address, new BN(UINT64_OVERFLOW)),
+      'uint64'
+    )
+
+    const dataPart = (tokenAmount: BN) =>
+      ftProto.parseDataPart(
+        ftProto.newDataPart({ tokenName: 'T', tokenSymbol: 'T', tokenAmount })
+      ).tokenAmount.toString(10)
+    expect(dataPart(new BN(UINT64_MAX))).to.equal(UINT64_MAX)
+    expectInvalidArgument(
+      () => ftProto.newDataPart({ tokenName: 'T', tokenSymbol: 'T', tokenAmount: new BN(UINT64_OVERFLOW) }),
+      'uint64'
+    )
+
+    const checkDataPart = (amount: BN) =>
+      ftCheckProto.newDataPart({
+        nSenders: 1,
+        receiverTokenAmountArray: [amount],
+        receiverArray: [new mvc.Address(address, network)],
+        nReceivers: 1,
+        tokenCodeHash: '00'.repeat(20),
+        tokenID: '00'.repeat(20),
+      })
+    expect(checkDataPart(new BN(UINT64_MAX)).length).to.equal(checkDataPart(new BN(1)).length)
+    expectInvalidArgument(() => checkDataPart(new BN(UINT64_OVERFLOW)), 'uint64')
+  })
+
+  it('H-3: nft proto keeps totalSupply / tokenIndex as exactly 8 bytes', () => {
+    const dataPart = (field: { totalSupply?: BN; tokenIndex?: BN }) => nftProto.newDataPart(field)
+    // metaidOutpoint(36) + nftAddress(20) + totalSupply(8) + tokenIndex(8) + genesisHash(20) + sensibleID(36) + header(20)
+    expect(dataPart({ totalSupply: new BN(1) }).length).to.equal(148 + 5)
+    expect(dataPart({ totalSupply: new BN(UINT64_MAX) }).subarray(56, 64).toString('hex')).to.equal(
+      'ff'.repeat(8)
+    )
+    expectInvalidArgument(
+      () => dataPart({ totalSupply: new BN(UINT64_OVERFLOW) }),
+      'uint64'
+    )
+    expectInvalidArgument(() => dataPart({ tokenIndex: new BN(UINT64_OVERFLOW) }), 'uint64')
+  })
+
+  it('H-1: FtManager.mint rejects malformed / out-of-range amounts and mints the exact uint64 max', async () => {
+    const api = new InMemoryApi(network)
+    const issuerKey = mvc.PrivateKey.fromRandom(network)
+    const receiver = mvc.PrivateKey.fromRandom(network).toAddress(network)
+    api.addTx(makeFundingTx(issuerKey.toAddress(network), 50_000_000, 201))
+
+    const ftManager = new FtManager({ network, purse: issuerKey.toWIF(), feeb: 1, debug: true })
+    ;(ftManager as any)._api = api
+    const { sensibleId, codehash, genesis } = await ftManager.genesis({
+      tokenName: 'AUDIT',
+      tokenSymbol: 'AUDIT',
+      decimalNum: 8,
+    })
+
+    const mintArgs = { sensibleId, genesisWif: issuerKey.toWIF(), receiverAddress: receiver.toString() }
+    for (const bad of ['100.5', 'abc', '-5', '0', UINT64_OVERFLOW, UINT64_MAX_PLUS_99]) {
+      await expectInvalidArgumentAsync(
+        ftManager.mint({ ...mintArgs, tokenAmount: bad, allowIncreaseMints: false }),
+        'tokenAmount'
+      )
+    }
+
+    const mintRes = await ftManager.mint({ ...mintArgs, tokenAmount: UINT64_MAX })
+    verifyAllInputs(mintRes.tx, api.txMap)
+    const minted = FtManager.parseTokenScript(mintRes.tx.outputs[1].script.toBuffer(), network)!
+    expect(minted.tokenAmount.toString(10)).to.equal(UINT64_MAX)
+
+    // transfer receivers are bounded by the same rule
+    const toReceiver = (amount: string) => ({ codehash, genesis, receivers: [{ address: receiver.toString(), amount }] })
+    await expectInvalidArgumentAsync(ftManager.transfer(toReceiver(UINT64_OVERFLOW)), 'uint64 maximum')
+    await expectInvalidArgumentAsync(ftManager.transfer(toReceiver('1.5')), 'integer string')
+  })
+
+  it('H-3: NftManager.genesis rejects malformed / out-of-range totalSupply and writes the exact uint64 max', async () => {
+    const api = new InMemoryApi(network)
+    const issuerKey = mvc.PrivateKey.fromRandom(network)
+    api.addTx(makeFundingTx(issuerKey.toAddress(network), 20_000_000, 202))
+
+    const nftManager = new NftManager({ purse: issuerKey.toWIF(), network, apiTarget: 0 as any, feeb: 1 })
+    ;(nftManager as any)._api = api
+
+    for (const bad of ['100.5', 'abc', '-10', '0', UINT64_OVERFLOW, UINT64_MAX_PLUS_99]) {
+      await expectInvalidArgumentAsync(nftManager.genesis({ totalSupply: bad, noBroadcast: true }), 'totalSupply')
+      await expectInvalidArgumentAsync(nftManager.genesis({ totalSupply: bad, calcFee: true }), 'totalSupply')
+    }
+
+    const genRes = await nftManager.genesis({ totalSupply: UINT64_MAX, noBroadcast: true })
+    verifyAllInputs(genRes.tx, api.txMap)
+    expect(nftProto.getTotalSupply(genRes.tx.outputs[0].script.toBuffer()).toString(10)).to.equal(UINT64_MAX)
+    expect(NftManager.parseTokenScript(genRes.tx.outputs[0].script.toBuffer(), network)!.codehash).to.equal(
+      NftContractUtil.tokenGenesisCodeHashV3
+    )
+  })
+})

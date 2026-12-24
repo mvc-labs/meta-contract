@@ -309,6 +309,7 @@ export class NftManager {
         'Legacy MCP01 NFT v1/v2 genesis is retired. Only NFT v3 (version = 3) is allowed.'
       )
     }
+    TokenUtil.parseTokenAmount(totalSupply, 'totalSupply')
 
     if (calcFee) {
       return {

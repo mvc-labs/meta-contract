@@ -1,8 +1,10 @@
 import * as mvc from '../mvc'
 import { Bytes } from 'mvc-scrypt'
 import BN = require('../bn.js')
+import { CodeError, ErrCode } from './error'
 
 export const RABIN_SIG_LEN = 384
+export const MAX_UINT64 = new BN('18446744073709551615')
 
 export let toBufferLE = function (num: number | string, width: number) {
   const hex = num.toString(16)
@@ -31,6 +33,45 @@ export let getUInt32Buf = function (index: number) {
 
 export let getUInt64Buf = function (amount: number) {
   return new BN(amount.toString()).toBuffer({ endian: 'little', size: 8 })
+}
+
+// Encodes a BN as a fixed 8-byte little-endian uint64 buffer. bn.js silently encodes negative
+// values as zeros and returns more than 8 bytes for values >= 2^64, so both are rejected here
+// instead of being truncated and corrupting the fixed-width protocol data part.
+export const getUInt64BufFromBN = function (amount: BN): Buffer {
+  if (amount.isNeg() || amount.gt(MAX_UINT64)) {
+    throw new CodeError(
+      ErrCode.EC_INVALID_ARGUMENT,
+      `amount must be within the uint64 range [0, ${MAX_UINT64.toString(10)}] but got ${amount.toString(10)}`
+    )
+  }
+  return amount.toBuffer({ endian: 'little', size: 8 })
+}
+
+// Parses a user supplied token amount. bn.js evaluates dirty strings arithmetically
+// (new BN('100.5') === 9985), so the decimal format is checked before parsing.
+export const parseTokenAmount = function (amount: string | BN | number, name: string): BN {
+  const amountStr = amount.toString().trim()
+  if (!/^\d+$/.test(amountStr)) {
+    throw new CodeError(
+      ErrCode.EC_INVALID_ARGUMENT,
+      `${name} must be an unsigned integer string but got ${amount}`
+    )
+  }
+  const parsed = new BN(amountStr)
+  if (parsed.lten(0)) {
+    throw new CodeError(
+      ErrCode.EC_INVALID_ARGUMENT,
+      `${name} must be greater than 0 but now is ${amount}`
+    )
+  }
+  if (parsed.gt(MAX_UINT64)) {
+    throw new CodeError(
+      ErrCode.EC_INVALID_ARGUMENT,
+      `${name} must not exceed the uint64 maximum ${MAX_UINT64.toString(10)} but now is ${amount}`
+    )
+  }
+  return parsed
 }
 
 export let getTxIdBuf = function (txid: string) {

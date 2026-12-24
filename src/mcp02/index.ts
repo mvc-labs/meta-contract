@@ -124,17 +124,7 @@ function checkParamReceivers(receivers: TokenReceiver[]) {
       )
     }
 
-    let amountStr = receiver.amount.toString().trim()
-    if (!/^-?\d+$/.test(amountStr)) {
-      throw new CodeError(
-        ErrCode.EC_INVALID_ARGUMENT,
-        `${ErrorName}: receiver[${i}] amount must be an integer string but got ${receiver.amount}`
-      )
-    }
-    let amount = new BN(amountStr)
-    if (amount.lten(0)) {
-      throw `receiver amount must greater than 0 but now is ${receiver.amount}`
-    }
+    TokenUtil.parseTokenAmount(receiver.amount, `${ErrorName}: receiver[${i}] amount`)
   }
 }
 
@@ -474,7 +464,7 @@ export class FtManager {
     let genesisPrivateKey = new mvc.PrivateKey(genesisWif)
     let genesisPublicKey = genesisPrivateKey.toPublicKey()
     receiverAddress = new mvc.Address(receiverAddress, this.network)
-    tokenAmount = new BN(tokenAmount.toString())
+    tokenAmount = TokenUtil.parseTokenAmount(tokenAmount, 'tokenAmount')
 
     let { txComposer } = await this._mint({
       version,
@@ -1476,6 +1466,12 @@ export class FtManager {
         (pre, index) => ftUtxos[index].tokenAmount.add(pre),
         BN.Zero
       )
+      if (mergeTokenAmountSum.gt(TokenUtil.MAX_UINT64)) {
+        throw new CodeError(
+          ErrCode.EC_INVALID_ARGUMENT,
+          `merged token amount ${mergeTokenAmountSum.toString(10)} exceeds the uint64 maximum ${TokenUtil.MAX_UINT64.toString(10)}`
+        )
+      }
       receivers = [
         {
           address: ftChangeAddress.toString(),

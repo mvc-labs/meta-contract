@@ -24,7 +24,7 @@ export function createNftGenesisContract({
   address: Address
   version?: number
 }) {
-  const totalSupplyInBn = new BN(totalSupply.toString())
+  const totalSupplyInBn = TokenUtil.parseTokenAmount(totalSupply, 'totalSupply')
   const nftAddress = address.hashBuffer.toString('hex')
 
   const genesisContract = NftGenesisFactory.createContract(version)
