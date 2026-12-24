@@ -23,6 +23,12 @@ import * as ftCheckProto from '../../src/mcp02/contract-proto/tokenTransferCheck
 import * as nftProto from '../../src/mcp01/contract-proto/nft.proto'
 import { TokenFactory } from '../../src/mcp02/contract-factory/token'
 import { BURN_ADDRESS } from '../../src/mcp02/constants'
+import {
+  TOKEN_TRANSFER_TYPE,
+  TokenTransferCheckFactory,
+} from '../../src/mcp02/contract-factory/tokenTransferCheck'
+import { getPreimage, toHex } from '../../src/scryptlib'
+import { sighashType } from '../../src/common/utils'
 
 const VERIFY_FLAGS =
   mvc.Script.Interpreter.SCRIPT_VERIFY_STRICTENC |
@@ -780,5 +786,59 @@ describe('L-5 TxComposer.deserialize', () => {
       address.toString()
     )
     expect(fromPrevOutputs.getUnspentValue()).to.equal(234)
+  })
+})
+
+describe('M-5 getLockingScriptFromPreimage', () => {
+  it('returns the complete scriptCode for scripts of 32KB-64KB', () => {
+    // 32989 bytes: the 0xfd length prefix is read as a negative int16 by the old code
+    const contract = TokenTransferCheckFactory.getDummyInstance(TOKEN_TRANSFER_TYPE.IN_3_OUT_100, 3)
+    const script = contract.lockingScript as mvc.Script
+    const scriptBuf = script.toBuffer()
+    expect(scriptBuf.length).to.be.greaterThan(0x8000)
+    expect(scriptBuf.length).to.be.lessThan(0x10000)
+
+    const network = API_NET.MAIN
+    const address = mvc.PrivateKey.fromRandom(network).toAddress(network)
+    const tx = new mvc.Transaction()
+    tx.version = 10
+    tx.addInput(
+      new mvc.Transaction.Input({
+        output: new mvc.Transaction.Output({ script, satoshis: 1000 }),
+        prevTxId: '00'.repeat(31) + '51',
+        outputIndex: 0,
+        script: mvc.Script.empty(),
+      })
+    )
+    tx.addOutput(
+      new mvc.Transaction.Output({
+        script: mvc.Script.buildPublicKeyHashOut(address),
+        satoshis: 500,
+      })
+    )
+    const preimage = (inputIndex: number) =>
+      Buffer.from(toHex(getPreimage(tx, script, 1000, inputIndex, sighashType)), 'hex')
+    expect(preimage(0)).to.be.instanceOf(Buffer)
+    expect(TokenUtil.getLockingScriptFromPreimage(preimage(0))).to.deep.equal(scriptBuf)
+
+    // the short forms keep working
+    const shortScript = mvc.Script.buildPublicKeyHashOut(address)
+    const shortTx = new mvc.Transaction()
+    shortTx.addInput(
+      new mvc.Transaction.Input({
+        output: new mvc.Transaction.Output({ script: shortScript, satoshis: 1000 }),
+        prevTxId: '00'.repeat(31) + '52',
+        outputIndex: 0,
+        script: mvc.Script.empty(),
+      })
+    )
+    shortTx.addOutput(
+      new mvc.Transaction.Output({ script: mvc.Script.buildPublicKeyHashOut(address), satoshis: 500 })
+    )
+    expect(
+      TokenUtil.getLockingScriptFromPreimage(
+        Buffer.from(toHex(getPreimage(shortTx, shortScript, 1000, 0, sighashType)), 'hex')
+      )
+    ).to.deep.equal(shortScript.toBuffer())
   })
 })
