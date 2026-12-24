@@ -642,4 +642,146 @@ describe('MCP02 FT v3 SDK & Backward Compatibility (Real MVC VM)', () => {
     }
     expect(tooManyRejected).to.equal(true)
   })
+
+  it('keeps explicit ftUtxos order and private key positions aligned for mixed wif inputs', async () => {
+    const manager = new FtManager({ network, purse: purseWif, feeb: 1 })
+    const aliceKey = new mvc.PrivateKey(aliceWif)
+    const info = await (manager as any)._pretreatFtUtxos([
+      {
+        txId: '11'.repeat(32),
+        outputIndex: 0,
+        tokenAddress: aliceAddr.toString(),
+        tokenAmount: '100',
+        wif: aliceWif,
+      },
+      {
+        txId: '22'.repeat(32),
+        outputIndex: 0,
+        tokenAddress: bobAddr.toString(),
+        tokenAmount: '1000',
+      },
+    ])
+    expect(info.ftUtxos.map((u) => u.tokenAmount.toString(10))).to.deep.equal(['100', '1000'])
+    expect(info.ftUtxos[0].publicKey.toString()).to.equal(aliceKey.toPublicKey().toString())
+    expect(info.ftUtxos[1].publicKey).to.equal(undefined)
+    expect(info.ftUtxoPrivateKeys).to.have.length(2)
+    expect(info.ftUtxoPrivateKeys[0].toWIF()).to.equal(aliceWif)
+    expect(info.ftUtxoPrivateKeys[1]).to.equal(undefined)
+  })
+
+  it('avoids TokenTransferCheck output-boundary regressions with exact-sum selection', () => {
+    const manager = new FtManager({ network, purse: purseWif, feeb: 1 })
+    const makeUtxo = (amount: string) => ({ tokenAmount: new mvc.crypto.BN(amount) })
+    const select = (utxos: any[], target: string, receiverCount: number) =>
+      (manager as any)._selectTransferInputIndices(
+        utxos,
+        new mvc.crypto.BN(target),
+        receiverCount
+      )
+
+    // 100 receivers: picking 1000 would create 101 outputs; pick exact 100 instead.
+    expect(select([makeUtxo('1000'), makeUtxo('100')], '100', 100)).to.deep.equal([1])
+    // 10 receivers: 30+30+30+20 creates 11 outputs; exact subset 30+30+30+10 has no change.
+    expect(
+      select(
+        [makeUtxo('30'), makeUtxo('30'), makeUtxo('30'), makeUtxo('20'), makeUtxo('10')],
+        '100',
+        10
+      )
+    ).to.deep.equal([0, 1, 2, 4])
+    // Normal single-receiver transfer still prefers the largest input.
+    expect(select([makeUtxo('1'), makeUtxo('1'), makeUtxo('1000')], '2', 1)).to.deep.equal([2])
+  })
+
+  it('preserves caller order and default change address for multi-address ftUtxos', async () => {
+    const api = new InMemoryApi(network)
+    api.addTx(makeFundingTx(purseAddr, 50_000_000, 21))
+    const ftManager = new FtManager({
+      network,
+      purse: purseWif,
+      feeb: 1,
+      debug: true,
+    })
+    ;(ftManager as any)._api = api
+
+    const genRes = await ftManager.genesis({
+      tokenName: 'MULTIADDR',
+      tokenSymbol: 'MAD',
+      decimalNum: 8,
+      genesisWif: issuerWif,
+    })
+    await ftManager.mint({
+      sensibleId: genRes.sensibleId,
+      genesisWif: issuerWif,
+      receiverAddress: aliceAddr.toString(),
+      tokenAmount: '1100',
+      allowIncreaseMints: false,
+    })
+    await ftManager.transfer({
+      codehash: genRes.codehash,
+      genesis: genRes.genesis,
+      senderWif: aliceWif,
+      receivers: [{ address: bobAddr.toString(), amount: '1000' }],
+    })
+
+    const [aliceUtxo] = await api.getFungibleTokenUnspents(
+      genRes.codehash,
+      genRes.genesis,
+      aliceAddr.toString(),
+      100
+    )
+    const [bobUtxo] = await api.getFungibleTokenUnspents(
+      genRes.codehash,
+      genRes.genesis,
+      bobAddr.toString(),
+      100
+    )
+    expect(aliceUtxo.tokenAmount).to.equal('100')
+    expect(bobUtxo.tokenAmount).to.equal('1000')
+
+    const carolKey = mvc.PrivateKey.fromRandom(network)
+    const carolAddr = carolKey.toAddress(network)
+    const res = await ftManager.transfer({
+      codehash: genRes.codehash,
+      genesis: genRes.genesis,
+      receivers: [{ address: carolAddr.toString(), amount: '50' }],
+      ftUtxos: [
+        { ...aliceUtxo, wif: aliceWif },
+        { ...bobUtxo, wif: bobKey.toWIF() },
+      ],
+    })
+    verifyAllInputs(res.routeCheckTx, api.txMap)
+    verifyAllInputs(res.tx, api.txMap)
+
+    const tokenOutputs = res.tx.outputs
+      .map((output) => FtManager.parseTokenScript(output.script.toBuffer(), network))
+      .filter(Boolean)
+    const changeOutput = tokenOutputs.find(
+      (output: any) => output.tokenAddress === aliceAddr.toString()
+    )
+    expect(changeOutput?.tokenAmount.toString(10)).to.equal('50')
+    expect(tokenOutputs.some((output: any) => output.tokenAddress === bobAddr.toString())).to.equal(
+      false
+    )
+
+    const tokenInputs = res.tx.inputs.filter((input) => {
+      const prevTx = api.txMap.get(input.prevTxId.toString('hex'))
+      const prevOut = prevTx?.outputs[input.outputIndex]
+      return prevOut
+        ? Boolean(FtManager.parseTokenScript(prevOut.script.toBuffer(), network))
+        : false
+    })
+    expect(tokenInputs).to.have.length(1)
+
+    const estimate = await ftManager.getTransferEstimateFee({
+      codehash: genRes.codehash,
+      genesis: genRes.genesis,
+      receivers: [{ address: carolAddr.toString(), amount: '50' }],
+      ftUtxos: [
+        { ...aliceUtxo, wif: aliceWif },
+        { ...bobUtxo, wif: bobKey.toWIF() },
+      ],
+    })
+    expect(estimate).to.be.greaterThan(0)
+  })
 })

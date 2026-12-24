@@ -1268,7 +1268,7 @@ export class FtManager {
     genesis?: string,
     senderPrivateKey?: mvc.PrivateKey,
     senderPublicKey?: mvc.PublicKey
-  ): Promise<{ ftUtxos: FtUtxo[]; ftUtxoPrivateKeys: mvc.PrivateKey[] }> {
+  ): Promise<{ ftUtxos: FtUtxo[]; ftUtxoPrivateKeys: (mvc.PrivateKey | undefined)[] }> {
     const fetchedFromApi = !paramFtUtxos
     if (!paramFtUtxos) {
       if (senderPrivateKey) {
@@ -1314,17 +1314,129 @@ export class FtManager {
       throw new CodeError(ErrCode.EC_INSUFFICIENT_FT, 'Insufficient token.')
     }
 
-    // Select the largest token UTXOs first to minimize the input count. This keeps
-    // transfers within TokenTransferCheck's 20-input limit whenever the largest
-    // UTXOs can cover the amount.
-    items.sort((a, b) => b.ftUtxo.tokenAmount.cmp(a.ftUtxo.tokenAmount))
-
+    // Keep caller/API UTXO order here so default ftChangeAddress and private keys stay aligned.
     const ftUtxos = items.map((item) => item.ftUtxo)
-    const ftUtxoPrivateKeys = items
-      .map((item) => item.privateKey)
-      .filter((key): key is mvc.PrivateKey => Boolean(key))
+    const ftUtxoPrivateKeys = items.map((item) => item.privateKey)
 
     return { ftUtxos, ftUtxoPrivateKeys }
+  }
+
+  private _isSupportedTransferType(inputCount: number, outputCount: number): boolean {
+    return (
+      TokenTransferCheckFactory.getOptimumType(inputCount, outputCount) !==
+      TOKEN_TRANSFER_TYPE.UNSUPPORT
+    )
+  }
+
+  private _selectTransferInputIndices(
+    ftUtxos: FtUtxo[],
+    targetAmount: BN,
+    receiverCount: number
+  ): number[] {
+    const allIndices = ftUtxos.map((_, index) => index)
+    const totalAmount = ftUtxos.reduce((sum, utxo) => sum.add(utxo.tokenAmount), BN.Zero)
+    if (totalAmount.lt(targetAmount)) {
+      return allIndices
+    }
+
+    const tokenAddresses = new Set(
+      ftUtxos.map((utxo) => utxo.tokenAddress?.toString()).filter(Boolean)
+    )
+
+    const accumulate = (orderedIndices: number[]) => {
+      const indices: number[] = []
+      let amount = BN.Zero
+      for (const index of orderedIndices) {
+        indices.push(index)
+        amount = amount.add(ftUtxos[index].tokenAmount)
+        if (amount.gte(targetAmount)) break
+      }
+      return { indices, amount }
+    }
+
+    const isSupportedSelection = (selection: { indices: number[]; amount: BN }) => {
+      const outputCount = receiverCount + (selection.amount.gt(targetAmount) ? 1 : 0)
+      return this._isSupportedTransferType(selection.indices.length, outputCount)
+    }
+
+    // Multi-address explicit inputs must keep caller order so we never spend a larger
+    // UTXO from another address or move its change unexpectedly.
+    if (tokenAddresses.size > 1) {
+      return accumulate(allIndices).indices
+    }
+
+    const largestFirstOrder = allIndices
+      .slice()
+      .sort((a, b) => ftUtxos[b].tokenAmount.cmp(ftUtxos[a].tokenAmount) || a - b)
+
+    const largestFirst = accumulate(largestFirstOrder)
+    if (isSupportedSelection(largestFirst)) {
+      return largestFirst.indices
+    }
+
+    // Preserve legacy API-order selection when it is valid (e.g. exact-match prefixes
+    // at TokenTransferCheck output-template boundaries).
+    const originalOrder = accumulate(allIndices)
+    if (isSupportedSelection(originalOrder)) {
+      return originalOrder.indices
+    }
+
+    // Adding a change output can push output count over a supported template boundary
+    // (for example 10 or 100 receivers). Search for an exact-sum subset without change
+    // output before giving up.
+    let maxExactInputs = 0
+    for (let count = 1; count <= 20 && count <= ftUtxos.length; count++) {
+      if (this._isSupportedTransferType(count, receiverCount)) {
+        maxExactInputs = count
+      }
+    }
+    if (maxExactInputs > 0) {
+      const maxExactAmount = largestFirstOrder
+        .slice(0, maxExactInputs)
+        .reduce((sum, index) => sum.add(ftUtxos[index].tokenAmount), BN.Zero)
+      if (maxExactAmount.gte(targetAmount)) {
+        const candidates = largestFirstOrder.filter(
+          (index) => !ftUtxos[index].tokenAmount.gt(targetAmount)
+        )
+        const prefixSums: BN[] = [BN.Zero]
+        for (const index of candidates) {
+          prefixSums.push(prefixSums[prefixSums.length - 1].add(ftUtxos[index].tokenAmount))
+        }
+        const selected: number[] = []
+        let visited = 0
+        const maxVisited = 20000
+        const search = (start: number, remaining: BN): boolean => {
+          if (remaining.isZero()) {
+            return (
+              selected.length > 0 &&
+              this._isSupportedTransferType(selected.length, receiverCount)
+            )
+          }
+          if (selected.length >= maxExactInputs || start >= candidates.length) {
+            return false
+          }
+          const slots = Math.min(maxExactInputs - selected.length, candidates.length - start)
+          if (slots <= 0 || prefixSums[start + slots].sub(prefixSums[start]).lt(remaining)) {
+            return false
+          }
+          for (let i = start; i < candidates.length; i++) {
+            if (++visited > maxVisited) return false
+            const index = candidates[i]
+            const amount = ftUtxos[index].tokenAmount
+            if (amount.gt(remaining)) continue
+            selected.push(index)
+            if (search(i + 1, remaining.sub(amount))) return true
+            selected.pop()
+          }
+          return false
+        }
+        if (search(0, targetAmount)) {
+          return selected.slice()
+        }
+      }
+    }
+
+    return largestFirst.indices
   }
 
   /**
@@ -1355,11 +1467,14 @@ export class FtManager {
     isMerge?: boolean
     minUtxoSet: boolean
   }) {
-    let mergeUtxos: FtUtxo[] = []
+    let mergeIndices: number[] = []
     let mergeTokenAmountSum: BN = BN.Zero
     if (isMerge) {
-      mergeUtxos = ftUtxos.slice(0, 20)
-      mergeTokenAmountSum = mergeUtxos.reduce((pre, cur) => cur.tokenAmount.add(pre), BN.Zero)
+      mergeIndices = ftUtxos.slice(0, 20).map((_, index) => index)
+      mergeTokenAmountSum = mergeIndices.reduce(
+        (pre, index) => ftUtxos[index].tokenAmount.add(pre),
+        BN.Zero
+      )
       receivers = [
         {
           address: ftChangeAddress.toString(),
@@ -1373,25 +1488,39 @@ export class FtManager {
       tokenAmount: new BN(v.amount.toString()),
     }))
 
-    let outputTokenAmountSum = tokenOutputArray.reduce((pre, cur) => cur.tokenAmount.add(pre), BN.Zero)
+    let outputTokenAmountSum = tokenOutputArray.reduce(
+      (pre, cur) => cur.tokenAmount.add(pre),
+      BN.Zero
+    )
 
     let inputTokenAmountSum = BN.Zero
-    let _ftUtxos = []
-    for (let i = 0; i < ftUtxos.length; i++) {
-      let ftUtxo = ftUtxos[i]
-      _ftUtxos.push(ftUtxo)
-      inputTokenAmountSum = ftUtxo.tokenAmount.add(inputTokenAmountSum)
-      if (minUtxoSet && inputTokenAmountSum.gte(outputTokenAmountSum)) {
-        break
-      }
-    }
-
+    let tokenInputIndices: number[] = []
+    let _ftUtxos: FtUtxo[] = []
     if (isMerge) {
-      _ftUtxos = mergeUtxos
+      tokenInputIndices = mergeIndices
+      _ftUtxos = mergeIndices.map((index) => ftUtxos[index])
       inputTokenAmountSum = mergeTokenAmountSum
       if (mergeTokenAmountSum.eq(BN.Zero)) {
         throw new CodeError(ErrCode.EC_INNER_ERROR, 'No utxos to merge.')
       }
+    } else if (!minUtxoSet) {
+      tokenInputIndices = ftUtxos.map((_, index) => index)
+      _ftUtxos = ftUtxos.slice()
+      inputTokenAmountSum = _ftUtxos.reduce(
+        (pre, cur) => cur.tokenAmount.add(pre),
+        BN.Zero
+      )
+    } else {
+      tokenInputIndices = this._selectTransferInputIndices(
+        ftUtxos,
+        outputTokenAmountSum,
+        tokenOutputArray.length
+      )
+      _ftUtxos = tokenInputIndices.map((index) => ftUtxos[index])
+      inputTokenAmountSum = _ftUtxos.reduce(
+        (pre, cur) => cur.tokenAmount.add(pre),
+        BN.Zero
+      )
     }
 
     //Decide whether to change the token
@@ -1427,6 +1556,7 @@ export class FtManager {
     }
     return {
       tokenInputArray,
+      tokenInputIndices,
       tokenOutputArray,
       tokenTransferType,
     }
@@ -1631,7 +1761,7 @@ export class FtManager {
     receivers?: TokenReceiver[]
 
     ftUtxos: FtUtxo[]
-    ftPrivateKeys: mvc.PrivateKey[]
+    ftPrivateKeys: (mvc.PrivateKey | undefined)[]
     ftChangeAddress: mvc.Address
 
     utxos: Utxo[]
@@ -1659,15 +1789,17 @@ export class FtManager {
     }
 
     // preprocess the ftUtxos, fetch previous tx hex and parse the token amount. decide the token transfer type.
-    let { tokenInputArray, tokenOutputArray, tokenTransferType } = await this._prepareTransferTokens({
-      codehash,
-      genesis,
-      receivers,
-      ftUtxos,
-      ftChangeAddress,
-      isMerge,
-      minUtxoSet,
-    })
+    let { tokenInputArray, tokenInputIndices, tokenOutputArray, tokenTransferType } =
+      await this._prepareTransferTokens({
+        codehash,
+        genesis,
+        receivers,
+        ftUtxos,
+        ftChangeAddress,
+        isMerge,
+        minUtxoSet,
+      })
+    ftPrivateKeys = tokenInputIndices.map((index) => ftPrivateKeys[index])
 
     // calculate the fee
     let estimateSatoshis = this._calTransferEstimateFee({
