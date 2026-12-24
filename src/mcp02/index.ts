@@ -1269,10 +1269,7 @@ export class FtManager {
     senderPrivateKey?: mvc.PrivateKey,
     senderPublicKey?: mvc.PublicKey
   ): Promise<{ ftUtxos: FtUtxo[]; ftUtxoPrivateKeys: mvc.PrivateKey[] }> {
-    let ftUtxos: FtUtxo[] = []
-    let ftUtxoPrivateKeys = []
-
-    let publicKeys = []
+    const fetchedFromApi = !paramFtUtxos
     if (!paramFtUtxos) {
       if (senderPrivateKey) {
         senderPublicKey = senderPrivateKey.toPublicKey()
@@ -1289,34 +1286,43 @@ export class FtManager {
         senderPublicKey.toAddress(this.network).toString(),
         20
       )
-
-      paramFtUtxos.forEach((v) => {
-        if (senderPrivateKey) {
-          ftUtxoPrivateKeys.push(senderPrivateKey)
-        }
-        publicKeys.push(senderPublicKey)
-      })
-    } else {
-      paramFtUtxos.forEach((v) => {
-        if (v.wif) {
-          let privateKey = new mvc.PrivateKey(v.wif)
-          ftUtxoPrivateKeys.push(privateKey)
-          publicKeys.push(privateKey.toPublicKey())
-        }
-      })
     }
 
-    paramFtUtxos.forEach((v, index) => {
-      ftUtxos.push({
-        txId: v.txId,
-        outputIndex: v.outputIndex,
-        tokenAddress: new mvc.Address(v.tokenAddress, this.network),
-        tokenAmount: new BN(v.tokenAmount.toString()),
-        publicKey: publicKeys[index],
-      })
+    const items: { ftUtxo: FtUtxo; privateKey?: mvc.PrivateKey }[] = paramFtUtxos.map((v) => {
+      let privateKey: mvc.PrivateKey | undefined
+      let publicKey: mvc.PublicKey | undefined
+      if (fetchedFromApi) {
+        privateKey = senderPrivateKey
+        publicKey = senderPublicKey
+      } else if (v.wif) {
+        privateKey = new mvc.PrivateKey(v.wif)
+        publicKey = privateKey.toPublicKey()
+      }
+      return {
+        ftUtxo: {
+          txId: v.txId,
+          outputIndex: v.outputIndex,
+          tokenAddress: new mvc.Address(v.tokenAddress, this.network),
+          tokenAmount: new BN(v.tokenAmount.toString()),
+          publicKey,
+        },
+        privateKey,
+      }
     })
 
-    if (ftUtxos.length == 0) throw new CodeError(ErrCode.EC_INSUFFICIENT_FT, 'Insufficient token.')
+    if (items.length == 0) {
+      throw new CodeError(ErrCode.EC_INSUFFICIENT_FT, 'Insufficient token.')
+    }
+
+    // Select the largest token UTXOs first to minimize the input count. This keeps
+    // transfers within TokenTransferCheck's 20-input limit whenever the largest
+    // UTXOs can cover the amount.
+    items.sort((a, b) => b.ftUtxo.tokenAmount.cmp(a.ftUtxo.tokenAmount))
+
+    const ftUtxos = items.map((item) => item.ftUtxo)
+    const ftUtxoPrivateKeys = items
+      .map((item) => item.privateKey)
+      .filter((key): key is mvc.PrivateKey => Boolean(key))
 
     return { ftUtxos, ftUtxoPrivateKeys }
   }

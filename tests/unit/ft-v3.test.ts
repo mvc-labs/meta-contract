@@ -96,7 +96,7 @@ class InMemoryApi {
     codehash: string,
     genesis: string,
     address: string,
-    size: number = 20
+    _size: number = 20
   ) {
     const out: any[] = []
     for (const [txId, tx] of this.txMap.entries()) {
@@ -119,7 +119,8 @@ class InMemoryApi {
         }
       })
     }
-    return out.slice(0, size)
+    // The real MVC API ignores `size` and returns all unspent token UTXOs.
+    return out
   }
 }
 
@@ -551,5 +552,94 @@ describe('MCP02 FT v3 SDK & Backward Compatibility (Real MVC VM)', () => {
       nullAddrRejected = true
     }
     expect(nullAddrRejected).to.equal(true)
+  })
+
+  it('prefers largest FT v3 UTXOs so a transfer stays within the 20-input limit', async () => {
+    const api = new InMemoryApi(network)
+    api.addTx(makeFundingTx(purseAddr, 50_000_000, 11))
+
+    const ftManager = new FtManager({
+      network,
+      purse: purseWif,
+      feeb: 1,
+      debug: true,
+    })
+    ;(ftManager as any)._api = api
+
+    const genRes = await ftManager.genesis({
+      tokenName: 'BIGFIRST',
+      tokenSymbol: 'BIG',
+      decimalNum: 8,
+      genesisWif: issuerWif,
+    })
+    await ftManager.mint({
+      sensibleId: genRes.sensibleId,
+      genesisWif: issuerWif,
+      receiverAddress: aliceAddr.toString(),
+      tokenAmount: '1000021',
+      allowIncreaseMints: false,
+    })
+
+    // Create 21 small UTXOs first, then 2 large UTXOs that can cover the target transfer.
+    const splitReceivers = [
+      ...Array.from({ length: 21 }, () => ({ address: bobAddr.toString(), amount: '1' })),
+      { address: bobAddr.toString(), amount: '500000' },
+      { address: bobAddr.toString(), amount: '500000' },
+    ]
+    const splitRes = await ftManager.transfer({
+      codehash: genRes.codehash,
+      genesis: genRes.genesis,
+      senderWif: aliceWif,
+      receivers: splitReceivers,
+    })
+    verifyAllInputs(splitRes.routeCheckTx, api.txMap)
+    verifyAllInputs(splitRes.tx, api.txMap)
+
+    const bobUtxosBefore = await api.getFungibleTokenUnspents(
+      genRes.codehash,
+      genRes.genesis,
+      bobAddr.toString(),
+      100
+    )
+    expect(bobUtxosBefore).to.have.length(23)
+    expect(bobUtxosBefore.slice(21).map((u) => u.tokenAmount)).to.deep.equal(['500000', '500000'])
+
+    const largestFirstTransfer = await ftManager.transfer({
+      codehash: genRes.codehash,
+      genesis: genRes.genesis,
+      senderWif: bobKey.toWIF(),
+      receivers: [{ address: aliceAddr.toString(), amount: '1000000' }],
+    })
+    verifyAllInputs(largestFirstTransfer.routeCheckTx, api.txMap)
+    verifyAllInputs(largestFirstTransfer.tx, api.txMap)
+
+    const tokenInputs = largestFirstTransfer.tx.inputs.filter((input) => {
+      const prevTx = api.txMap.get(input.prevTxId.toString('hex'))
+      const prevOut = prevTx?.outputs[input.outputIndex]
+      return prevOut
+        ? Boolean(FtManager.parseTokenScript(prevOut.script.toBuffer(), network))
+        : false
+    })
+    expect(tokenInputs).to.have.length(2)
+
+    const tokenOutputs = largestFirstTransfer.tx.outputs
+      .map((output) => FtManager.parseTokenScript(output.script.toBuffer(), network))
+      .filter(Boolean)
+    expect(tokenOutputs).to.have.length(1)
+    expect(tokenOutputs[0]!.tokenAmount.toString(10)).to.equal('1000000')
+
+    // If even the 20 largest UTXOs cannot cover the amount, the original limit error still applies.
+    let tooManyRejected = false
+    try {
+      await ftManager.transfer({
+        codehash: genRes.codehash,
+        genesis: genRes.genesis,
+        senderWif: bobKey.toWIF(),
+        receivers: [{ address: aliceAddr.toString(), amount: '21' }],
+      })
+    } catch (e: any) {
+      tooManyRejected = /Too many token-utxos/.test(String(e?.message || e))
+    }
+    expect(tooManyRejected).to.equal(true)
   })
 })
