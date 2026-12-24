@@ -60,10 +60,7 @@ export const parseTokenAmount = function (amount: string | BN | number, name: st
   }
   const parsed = new BN(amountStr)
   if (parsed.lten(0)) {
-    throw new CodeError(
-      ErrCode.EC_INVALID_ARGUMENT,
-      `${name} must be greater than 0 but now is ${amount}`
-    )
+    throw new CodeError(ErrCode.EC_INVALID_ARGUMENT, `${name} must be greater than 0 but now is ${amount}`)
   }
   if (parsed.gt(MAX_UINT64)) {
     throw new CodeError(
