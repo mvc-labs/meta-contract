@@ -602,6 +602,7 @@ export class NftManager {
     receiverAddress,
     opreturnData,
     utxos: utxosInput,
+    changeAddress,
     noBroadcast = false,
   }: {
     genesis: string
@@ -611,6 +612,7 @@ export class NftManager {
     receiverAddress: string | mvc.Address
     opreturnData?: any
     utxos?: any[]
+    changeAddress?: string | mvc.Address
     noBroadcast?: boolean
   }) {
     const startTime = Date.now()
@@ -620,6 +622,11 @@ export class NftManager {
       this.network,
       utxosInput
     )
+    if (changeAddress) {
+      changeAddress = new mvc.Address(changeAddress, this.network)
+    } else {
+      changeAddress = utxos[0].address
+    }
 
     const senderPrivateKey = senderWif ? mvc.PrivateKey.fromWIF(senderWif) : this.purse.privateKey
     receiverAddress = new mvc.Address(receiverAddress, this.network)
@@ -632,6 +639,7 @@ export class NftManager {
       senderPrivateKey,
       receiverAddress,
       opreturnData,
+      changeAddress,
     })
 
     let txHex = txComposer.getRawHex()
@@ -752,6 +760,7 @@ export class NftManager {
       price,
       opreturnData,
 
+      sellerPrivateKey,
       changeAddress,
       middlePrivateKey,
       middleChangeAddress,
@@ -1789,6 +1798,7 @@ export class NftManager {
     price,
     opreturnData,
 
+    sellerPrivateKey,
     changeAddress,
     middlePrivateKey,
     middleChangeAddress,
@@ -1804,6 +1814,7 @@ export class NftManager {
     price: number
     opreturnData?: string[] | string
 
+    sellerPrivateKey?: mvc.PrivateKey
     changeAddress: mvc.Address
     middlePrivateKey: mvc.PrivateKey
     middleChangeAddress: mvc.Address
@@ -1933,6 +1944,8 @@ export class NftManager {
 
       receiverAddress,
       opreturnData,
+      changeAddress,
+      senderPrivateKey: sellerPrivateKey,
     })
 
     return { sellTxComposer, txComposer }
@@ -2015,6 +2028,7 @@ export class NftManager {
 
     opreturnData = null,
     receiverAddress,
+    changeAddress = utxos[0].address,
   }: {
     utxos: Utxo[]
     utxoPrivateKeys: mvc.PrivateKey[]
@@ -2028,9 +2042,9 @@ export class NftManager {
     opreturnData?: string[] | string
 
     receiverAddress: mvc.Address
+    changeAddress?: mvc.Address
   }) {
     const txComposer = new TxComposer()
-    const changeAddress = this.purse.address
     const version = determineNftCodehashVersion(codehash)
 
     // prevouts
