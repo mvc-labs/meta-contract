@@ -1,4 +1,5 @@
 import * as BN from '../../bn.js'
+import * as mvc from '../../mvc'
 import { ContractAdapter } from '../../common/ContractAdapter'
 import { dummyAddress, dummyCodehash } from '../../common/dummy'
 import {
@@ -11,6 +12,17 @@ import {
   toHex,
 } from '../../scryptlib'
 import * as proto from '../contract-proto/tokenTransferCheck.proto'
+import { TokenFactory } from './token'
+import {
+  TX_HEADER_LEN,
+  TX_OUTPUT_PROOF_ENTRY_LEN,
+  TokenInputShape,
+  dataPartScriptCode,
+  dummyPreimage,
+  dummyPrevouts,
+  sizedBytes,
+  toTokenInputShapes,
+} from './unlockingScriptSize'
 
 export enum TOKEN_TRANSFER_TYPE {
   IN_3_OUT_3 = 1,
@@ -237,13 +249,44 @@ export class TokenTransferCheckFactory {
     return contract.lockingScript.toBuffer().length
   }
 
+  /**
+   * Size of the unlocking script of the transfer check input of a transfer transaction.
+   * The script is built from placeholder data of the real lengths, so it only depends on the
+   * contract type, the token inputs, the fee inputs and the opreturn output.
+   */
   public static calUnlockingScriptSize(
     checkType: TOKEN_TRANSFER_TYPE,
     bsvInputLen: number,
-    tokenInputLen: number,
+    tokenInputs: number | TokenInputShape[],
     tokenOutputLen: number,
-    opreturnData: any
+    opreturnData: any,
+    version: number = 2
   ): number {
-    return 1000 // TODO:!!!
+    const contract = this.getDummyInstance(checkType, version)
+    const shapes = toTokenInputShapes(tokenInputs)
+    const tokenInputLen = shapes.length
+    const opReturnScript = opreturnData ? mvc.Script.buildSafeDataOut(opreturnData).toHex() : ''
+    const unlock = contract.unlock({
+      txPreimage: dummyPreimage(contract.lockingScript, dataPartScriptCode(contract.lockingScript)),
+      prevouts: dummyPrevouts(tokenInputLen + bsvInputLen + 1),
+      tokenScript: sizedBytes(TokenFactory.getOutputScriptSize(version)),
+
+      tokenTxHeaderArray: sizedBytes(TX_HEADER_LEN * tokenInputLen),
+      // one output hash proof per token input, each behind its own length prefix
+      tokenTxHashProofArray: sizedBytes(
+        shapes.reduce((sum, shape) => sum + 4 + TX_OUTPUT_PROOF_ENTRY_LEN * shape.txOutputCount, 0)
+      ),
+      tokenSatoshiBytesArray: sizedBytes(8 * tokenInputLen),
+
+      inputTokenAddressArray: sizedBytes(20 * tokenInputLen),
+      inputTokenAmountArray: sizedBytes(8 * tokenInputLen),
+
+      tokenOutputSatoshis: 1,
+
+      changeSatoshis: new Int(0x7fffffff),
+      changeAddress: new Ripemd160('00'.repeat(20)),
+      opReturnScript: new Bytes(opReturnScript),
+    })
+    return unlock.toScript().toBuffer().length
   }
 }

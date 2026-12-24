@@ -14,7 +14,7 @@ import {
 } from '../../common/dummy'
 import { PROTO_TYPE } from '../../common/protoheader'
 import * as TokenUtil from '../../common/tokenUtil'
-import { PLACE_HOLDER_SIG } from '../../common/utils'
+import { PLACE_HOLDER_PUBKEY, PLACE_HOLDER_SIG } from '../../common/utils'
 import {
   buildContractClass,
   Bytes,
@@ -28,6 +28,17 @@ import {
 } from '../../scryptlib'
 import * as ftProto from '../contract-proto/token.proto'
 import { ContractUtil } from '../contractUtil'
+import {
+  TokenInputShape,
+  TxOutputProof,
+  dummyPreimage,
+  dummyPrevouts,
+  dummyTokenInputProof,
+  dummyTxOutputProof,
+  maxTokenInputShape,
+  sizedBytes,
+  toTokenInputShapes,
+} from './unlockingScriptSize'
 
 function loadTokenDesc(version: number) {
   if (version === 3) {
@@ -293,6 +304,29 @@ export class TokenFactory {
     return version === 3 ? this.lockingScriptSizeV3 : this.lockingScriptSize
   }
 
+  /**
+   * A token contract carrying a full data part, as its outputs are written to the chain.
+   * getDummyInstance() leaves the data part empty.
+   */
+  private static getOutputContract(version: number = 2) {
+    const contract = this.getDummyInstance(version)
+    contract.setFormatedDataPart({
+      tokenAddress: '00'.repeat(20),
+      tokenAmount: BN.Zero,
+      genesisHash: '00'.repeat(20),
+      sensibleID: { txid: '00'.repeat(32), index: 0 },
+    })
+    return contract
+  }
+
+  /**
+   * Size of a token output locking script carrying its full data part.
+   * getLockingScriptSize() measures the contract with an empty data part.
+   */
+  public static getOutputScriptSize(version: number = 2) {
+    return (this.getOutputContract(version).lockingScript as mvc.Script).toBuffer().length
+  }
+
   public static createContract(
     transferCheckCodeHashArray: Bytes[],
     unlockContractCodeHashArray: Bytes[],
@@ -323,12 +357,61 @@ export class TokenFactory {
     return (contract.lockingScript as mvc.Script).toBuffer().length
   }
 
+  /**
+   * Size of the unlocking script of a token input of a transfer or burn transaction, for the
+   * amount check contract `routeCheckContact`. The script is built from placeholder data of the
+   * real lengths, so it only depends on the contract versions, the fee inputs, the transactions
+   * behind the token inputs and the size of the amount check contract.
+   */
   public static calUnlockingScriptSize(
-    routeCheckContact: any,
+    routeCheckContact: { lockingScript: mvc.Script; version: number },
     bsvInputLen: number,
-    tokenInputLen: number,
-    tokenOutputLen: number
+    tokenInputs: number | TokenInputShape[],
+    tokenOutputLen: number,
+    operation: number = ftProto.OP_TRANSFER
   ) {
-    return 1000 // TODO:!!
+    const tokenContract = this.getOutputContract(routeCheckContact.version)
+    const lockingScript = tokenContract.lockingScript as mvc.Script
+    const shapes = toTokenInputShapes(tokenInputs)
+    const shape = maxTokenInputShape(shapes)
+    const isUnlockFromContract = operation == ftProto.OP_UNLOCK_FROM_CONTRACT
+    // the amount check (and, for a burn, the contract) proof covers the check transaction,
+    // which has the check output and the change
+    const checkTxOutputProof = dummyTxOutputProof(lockingScript, 2)
+
+    const unlock = tokenContract.unlock({
+      txPreimage: dummyPreimage(lockingScript, lockingScript),
+      prevouts: dummyPrevouts(shapes.length + bsvInputLen + 1),
+
+      // amountCheck
+      tokenInputIndex: 252,
+      amountCheckHashIndex: 252,
+      amountCheckInputIndex: 252,
+      amountCheckTxOutputProofInfo: checkTxOutputProof,
+      amountCheckScript: new Bytes(routeCheckContact.lockingScript.toHex()),
+
+      // token
+      prevTokenInputIndex: 252,
+      prevTokenAddress: sizedBytes(20),
+      prevTokenAmount: BigInt('18446744073709551615'),
+      tokenTxHeader: dummyTokenInputProof(lockingScript, shape).txHeader,
+      tokenTxInputProof: dummyTokenInputProof(lockingScript, shape).txInputProof,
+      prevTokenTxOutputProof: dummyTxOutputProof(lockingScript, shape.prevTxOutputCount),
+
+      // sig data
+      senderPubKey: new PubKey(PLACE_HOLDER_PUBKEY),
+      senderSig: new Sig(PLACE_HOLDER_SIG),
+
+      // contract
+      contractInputIndex: 252,
+      contractTxOutputProof: isUnlockFromContract
+        ? checkTxOutputProof
+        : new TxOutputProof(TokenUtil.getEmptyTxOutputProof()),
+      contractScript: new Bytes(''),
+
+      // op
+      operation,
+    })
+    return unlock.toScript().toBuffer().length
   }
 }

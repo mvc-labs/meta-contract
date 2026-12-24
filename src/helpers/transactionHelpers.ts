@@ -138,6 +138,27 @@ export function addChangeOutput(txComposer: TxComposer, changeAddress: Address, 
   return txComposer.appendChangeOutput(changeAddress, feeb)
 }
 
+/**
+ * addChangeOutput for a transaction whose change output pays for a follow-up transaction.
+ * Without a change output nothing is left to spend, so an insufficient balance is reported
+ * instead of failing later on a missing output.
+ */
+export function addRequiredChangeOutput(
+  txComposer: TxComposer,
+  changeAddress: Address,
+  feeb,
+  txName: string
+) {
+  const changeOutputIndex = txComposer.appendChangeOutput(changeAddress, feeb)
+  if (changeOutputIndex == -1) {
+    throw new CodeError(
+      ErrCode.EC_INSUFFICIENT_MVC,
+      `Insufficient balance.The utxos cannot pay the fee of the ${txName} transaction, so no change is left for the transaction that follows it.`
+    )
+  }
+  return changeOutputIndex
+}
+
 export function unlockP2PKHInputs(
   txComposer: TxComposer,
   inputIndexes: any[],

@@ -11,6 +11,7 @@ import {
   addContractOutput,
   addOpreturnOutput,
   addP2PKHInputs,
+  addRequiredChangeOutput,
   checkFeeRate,
   getLatestGenesisInfo,
   getNftInfo,
@@ -1019,7 +1020,12 @@ export class NftManager {
       dustCalculator: this.dustCalculator,
     })
     // 4.4 解锁交易找零
-    let changeOutputIndex = addChangeOutput(unlockCheckTxComposer, middleChangeAddress, this.feeb)
+    let changeOutputIndex = addRequiredChangeOutput(
+      unlockCheckTxComposer,
+      middleChangeAddress,
+      this.feeb,
+      'unlock check'
+    )
     unlockP2PKHInputs(unlockCheckTxComposer, unlockCheck_p2pkhInputIndexes, utxoPrivateKeys)
 
     // 4.5 检查费率
@@ -1536,7 +1542,12 @@ export class NftManager {
     })
 
     // 4.4 解锁交易找零
-    let changeOutputIndex = addChangeOutput(unlockCheckTxComposer, middleChangeAddress, this.feeb)
+    let changeOutputIndex = addRequiredChangeOutput(
+      unlockCheckTxComposer,
+      middleChangeAddress,
+      this.feeb,
+      'unlock check'
+    )
     unlockP2PKHInputs(unlockCheckTxComposer, unlockCheck_p2pkhInputIndexes, utxoPrivateKeys)
 
     // 4.5 检查费率
@@ -1903,7 +1914,12 @@ export class NftManager {
       })
 
       // 2.3 添加找零输出
-      const changeOutputIndex = addChangeOutput(txComposer, middleChangeAddress, this.feeb)
+      const changeOutputIndex = addRequiredChangeOutput(
+        txComposer,
+        middleChangeAddress,
+        this.feeb,
+        'sell'
+      )
       unlockP2PKHInputs(txComposer, p2pkhInputIndexes, utxoPrivateKeys)
 
       // 2.4检查最终费率

@@ -36,6 +36,11 @@ import {
 } from '../../src/mcp02/contract-factory/tokenTransferCheck'
 import { getPreimage, toHex } from '../../src/scryptlib'
 import { sighashType } from '../../src/common/utils'
+import { addRequiredChangeOutput } from '../../src/helpers/transactionHelpers'
+import {
+  TokenUnlockContractCheckFactory,
+  TOKEN_UNLOCK_TYPE,
+} from '../../src/mcp02/contract-factory/tokenUnlockContractCheck'
 
 const VERIFY_FLAGS =
   mvc.Script.Interpreter.SCRIPT_VERIFY_STRICTENC |
@@ -144,9 +149,7 @@ class InMemoryApi {
       .map((v) => ({ ...v, parsed: FtManager.parseTokenScript(v.script.toBuffer(), this.network)! }))
       .filter(
         (v) =>
-          v.parsed.codehash === codehash &&
-          v.parsed.genesis === genesis &&
-          v.parsed.tokenAddress === address
+          v.parsed.codehash === codehash && v.parsed.genesis === genesis && v.parsed.tokenAddress === address
       )
       .map((v) => ({
         txId: v.txId,
@@ -245,10 +248,7 @@ describe('H-1/H-2/H-3 uint64 amount validation', () => {
     for (const dirty of ['100.5', 'abc', '1e3', '-5', '0', '0x10', '']) {
       expectInvalidArgument(() => TokenUtil.parseTokenAmount(dirty, 'tokenAmount'), 'tokenAmount')
     }
-    expectInvalidArgument(
-      () => TokenUtil.parseTokenAmount(UINT64_OVERFLOW, 'tokenAmount'),
-      'uint64 maximum'
-    )
+    expectInvalidArgument(() => TokenUtil.parseTokenAmount(UINT64_OVERFLOW, 'tokenAmount'), 'uint64 maximum')
     expectInvalidArgument(
       () => TokenUtil.parseTokenAmount(UINT64_MAX_PLUS_99, 'tokenAmount'),
       'uint64 maximum'
@@ -268,9 +268,9 @@ describe('H-1/H-2/H-3 uint64 amount validation', () => {
     )
 
     const dataPart = (tokenAmount: BN) =>
-      ftProto.parseDataPart(
-        ftProto.newDataPart({ tokenName: 'T', tokenSymbol: 'T', tokenAmount })
-      ).tokenAmount.toString(10)
+      ftProto
+        .parseDataPart(ftProto.newDataPart({ tokenName: 'T', tokenSymbol: 'T', tokenAmount }))
+        .tokenAmount.toString(10)
     expect(dataPart(new BN(UINT64_MAX))).to.equal(UINT64_MAX)
     expectInvalidArgument(
       () => ftProto.newDataPart({ tokenName: 'T', tokenSymbol: 'T', tokenAmount: new BN(UINT64_OVERFLOW) }),
@@ -294,13 +294,12 @@ describe('H-1/H-2/H-3 uint64 amount validation', () => {
     const dataPart = (field: { totalSupply?: BN; tokenIndex?: BN }) => nftProto.newDataPart(field)
     // metaidOutpoint(36) + nftAddress(20) + totalSupply(8) + tokenIndex(8) + genesisHash(20) + sensibleID(36) + header(20)
     expect(dataPart({ totalSupply: new BN(1) }).length).to.equal(148 + 5)
-    expect(dataPart({ totalSupply: new BN(UINT64_MAX) }).subarray(56, 64).toString('hex')).to.equal(
-      'ff'.repeat(8)
-    )
-    expectInvalidArgument(
-      () => dataPart({ totalSupply: new BN(UINT64_OVERFLOW) }),
-      'uint64'
-    )
+    expect(
+      dataPart({ totalSupply: new BN(UINT64_MAX) })
+        .subarray(56, 64)
+        .toString('hex')
+    ).to.equal('ff'.repeat(8))
+    expectInvalidArgument(() => dataPart({ totalSupply: new BN(UINT64_OVERFLOW) }), 'uint64')
     expectInvalidArgument(() => dataPart({ tokenIndex: new BN(UINT64_OVERFLOW) }), 'uint64')
   })
 
@@ -332,7 +331,11 @@ describe('H-1/H-2/H-3 uint64 amount validation', () => {
     expect(minted.tokenAmount.toString(10)).to.equal(UINT64_MAX)
 
     // transfer receivers are bounded by the same rule
-    const toReceiver = (amount: string) => ({ codehash, genesis, receivers: [{ address: receiver.toString(), amount }] })
+    const toReceiver = (amount: string) => ({
+      codehash,
+      genesis,
+      receivers: [{ address: receiver.toString(), amount }],
+    })
     await expectInvalidArgumentAsync(ftManager.transfer(toReceiver(UINT64_OVERFLOW)), 'uint64 maximum')
     await expectInvalidArgumentAsync(ftManager.transfer(toReceiver('1.5')), 'integer string')
   })
@@ -346,7 +349,10 @@ describe('H-1/H-2/H-3 uint64 amount validation', () => {
     ;(nftManager as any)._api = api
 
     for (const bad of ['100.5', 'abc', '-10', '0', UINT64_OVERFLOW, UINT64_MAX_PLUS_99]) {
-      await expectInvalidArgumentAsync(nftManager.genesis({ totalSupply: bad, noBroadcast: true }), 'totalSupply')
+      await expectInvalidArgumentAsync(
+        nftManager.genesis({ totalSupply: bad, noBroadcast: true }),
+        'totalSupply'
+      )
       await expectInvalidArgumentAsync(nftManager.genesis({ totalSupply: bad, calcFee: true }), 'totalSupply')
     }
 
@@ -381,10 +387,7 @@ describe('L-1 utxo private key alignment', () => {
     }
 
     // mixed wif is rejected before anything is touched
-    await expectInvalidArgumentAsync(
-      prepareUtxos({} as any, {} as any, network, [withWif, noWif]),
-      'aligned'
-    )
+    await expectInvalidArgumentAsync(prepareUtxos({} as any, {} as any, network, [withWif, noWif]), 'aligned')
     expect(withWif).to.not.have.property('address')
     expect(noWif.address).to.be.a('string')
 
@@ -404,7 +407,12 @@ describe('L-1 utxo private key alignment', () => {
     const issuer = mvc.PrivateKey.fromRandom(network)
     api.addTx(makeFundingTx(funder.toAddress(network), 20_000_000, 211))
     const [utxo] = await api.getUnspents(funder.toAddress(network).toString())
-    const customUtxo = { txId: utxo.txId, outputIndex: utxo.outputIndex, satoshis: utxo.satoshis, wif: funder.toWIF() }
+    const customUtxo = {
+      txId: utxo.txId,
+      outputIndex: utxo.outputIndex,
+      satoshis: utxo.satoshis,
+      wif: funder.toWIF(),
+    }
 
     const nftManager = new NftManager({ purse: issuer.toWIF(), network, apiTarget: 0 as any, feeb: 1 })
     ;(nftManager as any)._api = api
@@ -459,9 +467,7 @@ describe('MH-2 NftManager fee change address', () => {
     return key
   }
   const p2pkhOutputAddresses = (tx: mvc.Transaction) =>
-    tx.outputs
-      .filter((o) => o.script.isPublicKeyHashOut())
-      .map((o) => o.script.toAddress(network).toString())
+    tx.outputs.filter((o) => o.script.isPublicKeyHashOut()).map((o) => o.script.toAddress(network).toString())
 
   it('transfer() returns the fee change to the utxo provider or the given changeAddress instead of the purse', async () => {
     const api = new InMemoryApi(network)
@@ -500,7 +506,9 @@ describe('MH-2 NftManager fee change address', () => {
     const toPayer = await newManager(alice.toWIF()).transfer(await transferArgs())
     verifyAllInputs(toPayer.tx, api.txMap)
     expect(p2pkhOutputAddresses(toPayer.tx)).to.deep.equal([bobAddr.toString()])
-    expect(toPayer.tx.outputs.filter((o) => o.script.isPublicKeyHashOut())[0].satoshis).to.be.greaterThan(1000)
+    expect(toPayer.tx.outputs.filter((o) => o.script.isPublicKeyHashOut())[0].satoshis).to.be.greaterThan(
+      1000
+    )
 
     // explicit changeAddress wins
     const toCarol = await newManager(alice.toWIF()).transfer({
@@ -596,11 +604,7 @@ describe('M-2 FtManager.burn fee utxo keys', () => {
       senderWif: holderKey.toWIF(),
       receivers: [{ address: burnAddr.toString(), amount: '600' }],
     })
-    const burnUtxos = await api.getFungibleTokenUnspents(
-      genRes.codehash,
-      genRes.genesis,
-      burnAddr.toString()
-    )
+    const burnUtxos = await api.getFungibleTokenUnspents(genRes.codehash, genRes.genesis, burnAddr.toString())
     expect(burnUtxos.length).to.equal(1)
     return { ftManager, genRes, burnUtxos }
   }
@@ -735,7 +739,9 @@ describe('MH-1 / L-3 decoder codehash whitelist', () => {
     const nftTail = Buffer.from(nftScript.subarray(nftScript.length - 155))
     expect(getProtoType(nftTail)).to.equal(PROTO_TYPE.NFT)
     expect(TxDecoder.decodeOutput(forgedOutput(nftTail, false), network).type).to.equal(OutputType.UNKNOWN)
-    expect(NftManager.parseTokenScript(forgedOutput(nftTail, false).script.toBuffer(), network)).to.equal(null)
+    expect(NftManager.parseTokenScript(forgedOutput(nftTail, false).script.toBuffer(), network)).to.equal(
+      null
+    )
   })
 
   it('the whitelists cover the frozen v3 contracts and the accepted legacy codehashes', () => {
@@ -864,7 +870,8 @@ describe('M-4 Wallet', () => {
   function feeRateOf(txHex: string, api: InMemoryApi) {
     const tx = new mvc.Transaction(txHex)
     const inputAmount = tx.inputs.reduce(
-      (pre, input) => pre + api.txMap.get(input.prevTxId.toString('hex'))!.outputs[input.outputIndex].satoshis,
+      (pre, input) =>
+        pre + api.txMap.get(input.prevTxId.toString('hex'))!.outputs[input.outputIndex].satoshis,
       0
     )
     const outputAmount = tx.outputs.reduce((pre, o) => pre + o.satoshis, 0)
@@ -1053,5 +1060,246 @@ describe('M-7 api credentials', () => {
     } finally {
       Net.httpGet = original
     }
+  })
+})
+
+describe('M-3 fee estimates and missing change output', () => {
+  const network = API_NET.MAIN
+  const shapeOf = (v: any) => ({
+    txInputCount: v.satotxInfo.txInputsCount,
+    txOutputCount: v.satotxInfo.txOutputsCount,
+    prevTxOutputCount: v.prevTokenTx.outputs.length,
+  })
+  // sats taken from the purse by a two transaction flow: what the check tx spends minus the final change
+  const consumedBy = (checkTx: mvc.Transaction, finalTx: mvc.Transaction, api: InMemoryApi) => {
+    const spent = checkTx.inputs.reduce(
+      (pre, input) =>
+        pre + api.txMap.get(input.prevTxId.toString('hex'))!.outputs[input.outputIndex].satoshis,
+      0
+    )
+    const change = finalTx.outputs
+      .filter((o) => o.script.isPublicKeyHashOut())
+      .reduce((pre, o) => pre + o.satoshis, 0)
+    return spent - change
+  }
+
+  it('addRequiredChangeOutput reports an insufficient balance instead of returning -1', () => {
+    const address = mvc.PrivateKey.fromRandom(network).toAddress(network)
+    const composer = new TxComposer()
+    composer.appendP2PKHOutput({ address, satoshis: 1000 }) // nothing funded: no change possible
+
+    expect(() => addRequiredChangeOutput(composer, address, 1, 'transfer check')).to.throw(CodeError)
+    try {
+      addRequiredChangeOutput(composer, address, 1, 'transfer check')
+    } catch (e) {
+      expect((e as CodeError).code).to.equal(ErrCode.EC_INSUFFICIENT_MVC)
+      expect((e as CodeError).message).to.include('transfer check transaction')
+    }
+
+    composer.appendP2PKHInput({ address, satoshis: 100_000, txId: '00'.repeat(31) + '61', outputIndex: 0 })
+    expect(addRequiredChangeOutput(composer, address, 1, 'transfer check')).to.equal(1)
+  })
+
+  it('transfer and merge estimates cover the real cost without padding it', async () => {
+    const api = new InMemoryApi(network)
+    const issuer = mvc.PrivateKey.fromRandom(network)
+    const holder = mvc.PrivateKey.fromRandom(network)
+    const issuerAddr = issuer.toAddress(network)
+    const holderAddr = holder.toAddress(network)
+    api.addTx(makeFundingTx(issuerAddr, 50_000_000, 271))
+
+    const issuerMgr = new FtManager({ network, purse: issuer.toWIF(), feeb: 1 })
+    ;(issuerMgr as any)._api = api
+    const holderMgr = new FtManager({ network, purse: holder.toWIF(), feeb: 1, debug: true })
+    ;(holderMgr as any)._api = api
+    const genRes = await issuerMgr.genesis({ tokenName: 'E', tokenSymbol: 'E', decimalNum: 8 })
+    for (const amount of ['1000', '2000']) {
+      await issuerMgr.mint({
+        sensibleId: genRes.sensibleId,
+        genesisWif: issuer.toWIF(),
+        receiverAddress: holderAddr,
+        tokenAmount: amount,
+      })
+    }
+
+    // the estimate the managers make right before building, and the token inputs it was made for
+    const internal: { fee: number; args: any }[] = []
+    const original = (holderMgr as any)._calTransferEstimateFee.bind(holderMgr)
+    ;(holderMgr as any)._calTransferEstimateFee = (args: any) => {
+      const fee = original(args)
+      internal.push({ fee, args })
+      return fee
+    }
+
+    /** estimate first, then fund the purse with exactly that amount in a single utxo and transfer */
+    const run = async (
+      nonce: number,
+      estimate: () => Promise<number>,
+      transfer: (feeUtxo: {
+        txId: string
+        outputIndex: number
+        satoshis: number
+        wif: string
+      }) => Promise<any>
+    ) => {
+      const estimated = await estimate()
+      const funding = makeFundingTx(holderAddr, estimated, nonce)
+      api.addTx(funding)
+      const before = internal.length
+      const res = await transfer({
+        txId: funding.id,
+        outputIndex: 0,
+        satoshis: estimated,
+        wif: holder.toWIF(),
+      })
+      verifyAllInputs(res.routeCheckTx, api.txMap)
+      verifyAllInputs(res.tx, api.txMap)
+      return { estimated, ...internal[before], routeCheckTx: res.routeCheckTx, tx: res.tx }
+    }
+    const token = { codehash: genRes.codehash, genesis: genRes.genesis }
+    // the purse held exactly the estimate, so the transfer going through already proves it suffices;
+    // what is left is how much it over-shot by
+    const expectTightEstimate = (run: {
+      estimated: number
+      fee: number
+      routeCheckTx: mvc.Transaction
+      tx: mvc.Transaction
+    }) => {
+      const consumed = consumedBy(run.routeCheckTx, run.tx, api)
+      expect(run.estimated).to.be.at.least(consumed)
+      expect(run.fee).to.be.at.least(consumed)
+      expect(run.estimated - consumed).to.be.at.most(1000)
+    }
+
+    const single = await run(
+      272,
+      () =>
+        holderMgr.getTransferEstimateFee({
+          ...token,
+          senderWif: holder.toWIF(),
+          receivers: [{ address: issuerAddr.toString(), amount: '1' }],
+          opreturnData: 'memo',
+          utxoMaxCount: 1,
+        }),
+      () =>
+        holderMgr.transfer({
+          ...token,
+          senderWif: holder.toWIF(),
+          receivers: [{ address: issuerAddr.toString(), amount: '1' }],
+          opreturnData: 'memo',
+        })
+    )
+    // token inputs, the fee input, the check input
+    const tokenInputCount = single.tx.inputs.length - 2
+    expect(tokenInputCount).to.equal(1)
+    const realTokenUnlock = single.tx.inputs[0].script.toBuffer().length
+    const realCheckUnlock = single.tx.inputs[single.tx.inputs.length - 1].script.toBuffer().length
+    const checkContract = TokenTransferCheckFactory.getDummyInstance(single.args.tokenTransferType, 3)
+    const estTokenUnlock = TokenFactory.calUnlockingScriptSize(
+      checkContract,
+      1,
+      single.args.tokenInputArray.map(shapeOf),
+      2
+    )
+    const estCheckUnlock = TokenTransferCheckFactory.calUnlockingScriptSize(
+      single.args.tokenTransferType,
+      1,
+      single.args.tokenInputArray.map(shapeOf),
+      2,
+      'memo',
+      3
+    )
+    // the old constants were 1000 bytes for both
+    expect(realTokenUnlock).to.be.greaterThan(7000)
+    expect(realCheckUnlock).to.be.greaterThan(3000)
+    expect(estTokenUnlock).to.be.within(realTokenUnlock, realTokenUnlock + 400)
+    expect(estCheckUnlock).to.be.within(realCheckUnlock, realCheckUnlock + 250)
+    expectTightEstimate(single)
+
+    const merged = await run(
+      273,
+      () => holderMgr.getMergeEstimateFee({ ...token, ownerWif: holder.toWIF(), utxoMaxCount: 1 }),
+      // the change of the first transfer is left in the purse, so spend the new utxo explicitly
+      (feeUtxo) => holderMgr.merge({ ...token, ownerWif: holder.toWIF(), utxos: [feeUtxo] })
+    )
+    // 999 change + 2000 merged into one utxo
+    expect(merged.tx.inputs.length - 2).to.equal(2)
+    expectTightEstimate(merged)
+  })
+
+  it('burn estimate covers the real cost', async () => {
+    const api = new InMemoryApi(network)
+    const issuer = mvc.PrivateKey.fromRandom(network)
+    const holder = mvc.PrivateKey.fromRandom(network)
+    const burner = mvc.PrivateKey.fromRandom(network)
+    const holderAddr = holder.toAddress(network)
+    const burnAddr = new mvc.Address(BURN_ADDRESS, network)
+    api.addTx(makeFundingTx(issuer.toAddress(network), 50_000_000, 281))
+    api.addTx(makeFundingTx(holderAddr, 1_000_000, 282))
+
+    const issuerMgr = new FtManager({ network, purse: issuer.toWIF(), feeb: 1 })
+    ;(issuerMgr as any)._api = api
+    const holderMgr = new FtManager({ network, purse: holder.toWIF(), feeb: 1, debug: true })
+    ;(holderMgr as any)._api = api
+    const burnerMgr = new FtManager({ network, purse: burner.toWIF(), feeb: 1, debug: true })
+    ;(burnerMgr as any)._api = api
+    const genRes = await issuerMgr.genesis({ tokenName: 'E', tokenSymbol: 'E', decimalNum: 8 })
+    const token = { codehash: genRes.codehash, genesis: genRes.genesis }
+    await issuerMgr.mint({
+      sensibleId: genRes.sensibleId,
+      genesisWif: issuer.toWIF(),
+      receiverAddress: holderAddr,
+      tokenAmount: '1000',
+    })
+    await holderMgr.transfer({
+      ...token,
+      senderWif: holder.toWIF(),
+      receivers: [{ address: burnAddr.toString(), amount: '1000' }],
+    })
+    const ftUtxos = await api.getFungibleTokenUnspents(genRes.codehash, genRes.genesis, burnAddr.toString())
+    expect(ftUtxos.length).to.equal(1)
+
+    // the estimate the manager makes right before building, made with the same prepared inputs
+    const opreturnData = 'burn memo'
+    const ftUtxoInfo = await (burnerMgr as any)._pretreatFtUtxos(ftUtxos, genRes.codehash, genRes.genesis)
+    const tokenInputArray = await (burnerMgr as any).perfectFtUtxosInfo(ftUtxoInfo.ftUtxos, genRes.genesis)
+    const estimate = (burnerMgr as any)._calBurnEstimateFee({
+      p2pkhInputNum: 1,
+      tokenInputArray,
+      opreturnData,
+      tokenUnlockType: TOKEN_UNLOCK_TYPE.IN_2_OUT_5,
+      version: 3,
+    })
+    api.addTx(makeFundingTx(burner.toAddress(network), estimate, 283))
+
+    const res = await burnerMgr.burn({ ...token, ftUtxos, opreturnData })
+    verifyAllInputs(res.routeCheckTx, api.txMap)
+    verifyAllInputs(res.tx, api.txMap)
+    const consumed = consumedBy(res.routeCheckTx, res.tx, api)
+    expect(estimate).to.be.at.least(consumed)
+    expect(estimate - consumed).to.be.at.most(1200)
+
+    const shapes = tokenInputArray.map(shapeOf)
+    const realTokenUnlock = res.tx.inputs[0].script.toBuffer().length
+    const realCheckUnlock = res.tx.inputs[res.tx.inputs.length - 1].script.toBuffer().length
+    const checkContract = TokenUnlockContractCheckFactory.getDummyInstance(TOKEN_UNLOCK_TYPE.IN_2_OUT_5, 3)
+    const estTokenUnlock = TokenFactory.calUnlockingScriptSize(
+      checkContract,
+      1,
+      shapes,
+      0,
+      ftProto.OP_UNLOCK_FROM_CONTRACT
+    )
+    const estCheckUnlock = TokenUnlockContractCheckFactory.calUnlockingScriptSize(
+      TOKEN_UNLOCK_TYPE.IN_2_OUT_5,
+      1,
+      shapes,
+      1,
+      opreturnData,
+      3
+    )
+    expect(realTokenUnlock).to.be.greaterThan(8000)
+    expect(estTokenUnlock).to.be.within(realTokenUnlock, realTokenUnlock + 400)
+    expect(estCheckUnlock).to.be.within(realCheckUnlock, realCheckUnlock + 250)
   })
 })

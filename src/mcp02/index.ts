@@ -30,6 +30,7 @@ import {
   PLACE_HOLDER_SIG,
 } from '../common/utils'
 import { TokenGenesisFactory } from './contract-factory/tokenGenesis'
+import { TokenInputShape } from './contract-factory/unlockingScriptSize'
 import { TOKEN_TRANSFER_TYPE, TokenTransferCheckFactory } from './contract-factory/tokenTransferCheck'
 import * as ftProto from './contract-proto/token.proto'
 import { DustCalculator } from '../common/DustCalculator'
@@ -41,6 +42,7 @@ import {
   addContractOutput,
   addOpreturnOutput,
   addP2PKHInputs,
+  addRequiredChangeOutput,
   checkFeeRate,
   prepareUtxos,
   resolveUtxoPrivateKeys,
@@ -147,6 +149,15 @@ function parseSensibleID(sensibleID: string) {
   }
 }
 
+// The transactions behind each token input, which the tx proofs of the unlocking scripts scale with
+function getTokenInputShapes(tokenInputArray: FtUtxo[]): TokenInputShape[] {
+  return tokenInputArray.map((v) => ({
+    txInputCount: v.satotxInfo?.txInputsCount || 4,
+    txOutputCount: v.satotxInfo?.txOutputsCount || 4,
+    prevTxOutputCount: v.prevTokenTx ? v.prevTokenTx.outputs.length : 4,
+  }))
+}
+
 type Utxo = {
   txId: string
   outputIndex: number
@@ -216,6 +227,7 @@ type FtUtxo = {
     preOutputIndex?: number
     preTxHex?: string
     txInputsCount?: number
+    txOutputsCount?: number
   }
 
   tx?: any
@@ -831,7 +843,7 @@ export class FtManager {
       stx.addOutput(TokenGenesisFactory.getLockingScriptSize(version))
     }
 
-    stx.addOutput(TokenFactory.getLockingScriptSize(version))
+    stx.addOutput(TokenFactory.getOutputScriptSize(version))
     if (opreturnData) {
       stx.addOpReturnOutput(mvc.Script.buildSafeDataOut(opreturnData).toBuffer().length)
     }
@@ -1681,6 +1693,7 @@ export class FtManager {
       ftUtxo.satotxInfo.preTxId = preTxId
       ftUtxo.satotxInfo.preOutputIndex = preOutputIndex
       ftUtxo.satotxInfo.txInputsCount = tx.inputs.length
+      ftUtxo.satotxInfo.txOutputsCount = tx.outputs.length
 
       ftUtxo.satoshis = tx.outputs[ftUtxo.outputIndex].satoshis
       ftUtxo.lockingScript = tx.outputs[ftUtxo.outputIndex].script
@@ -1870,7 +1883,12 @@ export class FtManager {
       satoshis: this.getDustThreshold(tokenTransferCheckContract.lockingScript.toBuffer().length),
     })
     // add change output for transfer check transaction
-    let changeOutputIndex = transferCheckTxComposer.appendChangeOutput(middleChangeAddress, this.feeb)
+    let changeOutputIndex = addRequiredChangeOutput(
+      transferCheckTxComposer,
+      middleChangeAddress,
+      this.feeb,
+      'transfer check'
+    )
 
     // unlock the fee utxo for transfer check transaction
     let unsignSigPlaceHolderSize = 0
@@ -2304,7 +2322,12 @@ export class FtManager {
       satoshis: this.getDustThreshold(tokenUnlockCheckContract.lockingScript.toBuffer().length),
     })
     // add change
-    let unlockCheckChangeOutputIndex = unlockCheckTxComposer.appendChangeOutput(utxos[0].address, this.feeb)
+    let unlockCheckChangeOutputIndex = addRequiredChangeOutput(
+      unlockCheckTxComposer,
+      utxos[0].address,
+      this.feeb,
+      'unlock check'
+    )
 
     // unlock the fee utxo for unlock check transaction
     unlockCheckP2pkhInputIndices.forEach((inputIndex, idx) => {
@@ -2604,18 +2627,19 @@ export class FtManager {
     let routeCheckUnlockingSize = TokenTransferCheckFactory.calUnlockingScriptSize(
       tokenTransferType,
       p2pkhInputNum,
-      inputTokenNum,
+      getTokenInputShapes(tokenInputArray),
       outputTokenNum,
-      opreturnData
+      opreturnData,
+      version
     )
     let tokenUnlockingSize = TokenFactory.calUnlockingScriptSize(
       dummyTransferCheckContract,
       p2pkhInputNum,
-      inputTokenNum,
+      getTokenInputShapes(tokenInputArray),
       outputTokenNum
     )
 
-    let tokenLockingSize = TokenFactory.getLockingScriptSize(version)
+    let tokenLockingSize = TokenFactory.getOutputScriptSize(version)
 
     let stx1 = new SizeTransaction(this.feeb, this.dustCalculator)
     for (let i = 0; i < p2pkhInputNum; i++) {
@@ -2677,15 +2701,17 @@ export class FtManager {
     let routeCheckUnlockingSize = TokenUnlockContractCheckFactory.calUnlockingScriptSize(
       tokenUnlockType,
       p2pkhInputNum,
-      inputTokenNum,
+      getTokenInputShapes(tokenInputArray),
       1,
-      opreturnData
+      opreturnData,
+      version
     )
     let tokenUnlockingSize = TokenFactory.calUnlockingScriptSize(
       dummyTransferCheckContract,
       p2pkhInputNum,
-      inputTokenNum,
-      0
+      getTokenInputShapes(tokenInputArray),
+      0,
+      ftProto.OP_UNLOCK_FROM_CONTRACT
     )
 
     let stx1 = new SizeTransaction(this.feeb, this.dustCalculator)
