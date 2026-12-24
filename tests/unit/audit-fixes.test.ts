@@ -1,6 +1,7 @@
 import { expect } from 'chai'
-import { FtManager, NftManager, NftContractUtil, mvc, API_NET } from '../../src'
+import { FtManager, NftManager, NftContractUtil, mvc, API_NET, TxComposer } from '../../src'
 import { CodeError, ErrCode } from '../../src/common/error'
+import { prepareUtxos, resolveUtxoPrivateKeys } from '../../src/helpers/transactionHelpers'
 import * as TokenUtil from '../../src/common/tokenUtil'
 import * as BN from '../../src/bn.js'
 import * as ftProto from '../../src/mcp02/contract-proto/token.proto'
@@ -313,6 +314,98 @@ describe('H-1/H-2/H-3 uint64 amount validation', () => {
     expect(nftProto.getTotalSupply(genRes.tx.outputs[0].script.toBuffer()).toString(10)).to.equal(UINT64_MAX)
     expect(NftManager.parseTokenScript(genRes.tx.outputs[0].script.toBuffer(), network)!.codehash).to.equal(
       NftContractUtil.tokenGenesisCodeHashV3
+    )
+  })
+})
+
+describe('L-1 utxo private key alignment', () => {
+  const network = API_NET.MAIN
+  const wifs = [0, 1, 2].map(() => mvc.PrivateKey.fromRandom(network).toWIF())
+
+  it('resolveUtxoPrivateKeys returns keys aligned with the utxo order and rejects a mixed wif set', () => {
+    expect(resolveUtxoPrivateKeys([{}, {}])).to.deep.equal([])
+    const aligned = resolveUtxoPrivateKeys([{ wif: wifs[0] }, { wif: wifs[1] }])
+    expect(aligned.map((k) => k.toWIF())).to.deep.equal([wifs[0], wifs[1]])
+    expectInvalidArgument(() => resolveUtxoPrivateKeys([{}, { wif: wifs[1] }]), 'aligned')
+  })
+
+  it('prepareUtxos leaves the caller utxos untouched and derives addresses from wif', async () => {
+    const key = mvc.PrivateKey.fromWIF(wifs[0])
+    const withWif = { txId: '00'.repeat(31) + '01', outputIndex: 0, satoshis: 1000, wif: wifs[0] }
+    const noWif = {
+      txId: '00'.repeat(31) + '02',
+      outputIndex: 1,
+      satoshis: 2000,
+      address: mvc.PrivateKey.fromRandom(network).toAddress(network).toString(),
+    }
+
+    // mixed wif is rejected before anything is touched
+    await expectInvalidArgumentAsync(
+      prepareUtxos({} as any, {} as any, network, [withWif, noWif]),
+      'aligned'
+    )
+    expect(withWif).to.not.have.property('address')
+    expect(noWif.address).to.be.a('string')
+
+    const fromWif = await prepareUtxos({} as any, {} as any, network, [withWif])
+    expect(fromWif.utxos[0].address.toString()).to.equal(key.toAddress(network).toString())
+    expect(fromWif.utxoPrivateKeys.map((k) => k.toWIF())).to.deep.equal([wifs[0]])
+    expect(withWif).to.not.have.property('address')
+
+    const fromAddress = await prepareUtxos({} as any, {} as any, network, [noWif])
+    expect(fromAddress.utxos[0].address).to.equal(noWif.address)
+    expect(fromAddress.utxoPrivateKeys).to.deep.equal([])
+  })
+
+  it('NftManager.genesis signs custom wif utxos without mutating them', async () => {
+    const api = new InMemoryApi(network)
+    const funder = mvc.PrivateKey.fromRandom(network)
+    const issuer = mvc.PrivateKey.fromRandom(network)
+    api.addTx(makeFundingTx(funder.toAddress(network), 20_000_000, 211))
+    const [utxo] = await api.getUnspents(funder.toAddress(network).toString())
+    const customUtxo = { txId: utxo.txId, outputIndex: utxo.outputIndex, satoshis: utxo.satoshis, wif: funder.toWIF() }
+
+    const nftManager = new NftManager({ purse: issuer.toWIF(), network, apiTarget: 0 as any, feeb: 1 })
+    ;(nftManager as any)._api = api
+    const genRes = await nftManager.genesis({ totalSupply: '3', noBroadcast: true, utxos: [customUtxo] })
+
+    verifyAllInputs(genRes.tx, api.txMap)
+    // change goes back to the funder, and the caller's utxo object was not written to
+    const change = genRes.tx.outputs[genRes.tx.outputs.length - 1]
+    expect(change.script.toAddress(network).toString()).to.equal(funder.toAddress(network).toString())
+    expect(customUtxo).to.not.have.property('address')
+  })
+
+  it('FtManager keeps keys aligned with custom utxos and rejects a mixed wif set', async () => {
+    const api = new InMemoryApi(network)
+    const funder = mvc.PrivateKey.fromRandom(network)
+    const issuer = mvc.PrivateKey.fromRandom(network)
+    api.addTx(makeFundingTx(funder.toAddress(network), 50_000_000, 212))
+    api.addTx(makeFundingTx(funder.toAddress(network), 50_000_000, 213))
+    const utxos = await api.getUnspents(funder.toAddress(network).toString())
+    expect(utxos.length).to.equal(2)
+
+    const ftManager = new FtManager({ network, feeb: 1 })
+    ;(ftManager as any)._api = api
+    const withWif = utxos.map((v: any) => ({ ...v, wif: funder.toWIF() }))
+    const genRes = await ftManager.genesis({
+      tokenName: 'A',
+      tokenSymbol: 'A',
+      decimalNum: 8,
+      genesisWif: issuer.toWIF(),
+      utxos: withWif,
+    })
+    verifyAllInputs(genRes.tx, api.txMap)
+    expect(withWif[0].address).to.equal(funder.toAddress(network).toString())
+
+    await expectInvalidArgumentAsync(
+      ftManager.transfer({
+        codehash: genRes.codehash,
+        genesis: genRes.genesis,
+        receivers: [{ address: funder.toAddress(network).toString(), amount: '1' }],
+        utxos: withWif.map((v: any, i: number) => ({ ...v, wif: i === 0 ? v.wif : undefined })),
+      }),
+      'aligned'
     )
   })
 })

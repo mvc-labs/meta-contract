@@ -43,6 +43,7 @@ import {
   addP2PKHInputs,
   checkFeeRate,
   prepareUtxos,
+  resolveUtxoPrivateKeys,
   unlockP2PKHInputs,
 } from '../helpers/transactionHelpers'
 import { getGenesisIdentifiers } from '../helpers/contractHelpers'
@@ -934,13 +935,13 @@ export class FtManager {
         utxoPrivateKeys.push(this.purse.privateKey)
       })
     } else {
-      paramUtxos.forEach((v) => {
-        if (v.wif) {
-          let privateKey = new mvc.PrivateKey(v.wif)
-          utxoPrivateKeys.push(privateKey)
-          v.address = privateKey.toAddress(this.network).toString() //Compatible with the old version, only wif is provided but no address is provided
-        }
-      })
+      const privateKeys = resolveUtxoPrivateKeys(paramUtxos)
+      utxoPrivateKeys = privateKeys
+      paramUtxos = paramUtxos.map((v, index) => ({
+        ...v,
+        //Compatible with the old version, only wif is provided but no address is provided
+        address: privateKeys[index] ? privateKeys[index].toAddress(this.network) : v.address,
+      }))
     }
     paramUtxos.forEach((v) => {
       utxos.push({

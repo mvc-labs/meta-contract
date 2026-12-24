@@ -23,6 +23,21 @@ type Purse = {
   address: Address
 }
 
+// Private keys of utxos, aligned with the utxo order. A mix of utxos with and without wif is
+// rejected because the keys would end up paired with the wrong inputs.
+export function resolveUtxoPrivateKeys(utxos: { wif?: string }[]): PrivateKey[] {
+  const privateKeys = utxos.map((utxo) =>
+    utxo.wif ? mvc.PrivateKey.fromWIF(utxo.wif) : undefined
+  )
+  if (privateKeys.some((v) => v) && privateKeys.some((v) => !v)) {
+    throw new CodeError(
+      ErrCode.EC_INVALID_ARGUMENT,
+      'wif should be provided for either all utxos or none of them, so that the private keys stay aligned with the utxos'
+    )
+  }
+  return privateKeys.filter((v) => v)
+}
+
 export async function prepareUtxos(
   purse: Purse,
   api: Api,
@@ -35,17 +50,16 @@ export async function prepareUtxos(
   let utxoPrivateKeys = []
 
   if (utxosInput) {
-    utxosInput.forEach((utxo) => {
-      if (utxo.wif) {
-        let privateKey = mvc.PrivateKey.fromWIF(utxo.wif)
-        utxoPrivateKeys.push(privateKey)
-        utxo.address = privateKey.toAddress(network) //Compatible with the old version, only wif is provided but no address is provided
-      }
-    })
+    const privateKeys = resolveUtxoPrivateKeys(utxosInput)
 
     return {
-      utxos: utxosInput,
-      utxoPrivateKeys,
+      //Copies so that the caller's utxos stay untouched
+      utxos: utxosInput.map((utxo, index) => ({
+        ...utxo,
+        //Compatible with the old version, only wif is provided but no address is provided
+        address: privateKeys[index] ? privateKeys[index].toAddress(network) : utxo.address,
+      })),
+      utxoPrivateKeys: privateKeys,
     }
   }
 
