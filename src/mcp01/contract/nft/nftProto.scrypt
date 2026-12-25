@@ -9,14 +9,23 @@ library NftProto {
     static const int OP_TRANSFER = 1;
     static const int OP_UNLOCK_FROM_CONTRACT = 2;
 
-    // <type specific data> + <proto header>
-    //<nft type specific data> = <meta_outpoint(36 bytes)> + <address(20 bytes)> + <totalSupply(8 bytes) + <tokenIndex(8 bytes)> + <genesisHash<20 bytes>) + <GenesisTxid(36 bytes)>
+    // <op_pushdata> + <type specific data> + <proto header> + <data_len(4 bytes)> + <version(1 bytes)>
+    // <proto header> = <proto_version(4 bytes)> + <proto_type(4 bytes)> + <'metacontract'(12 bytes)>
+    // <nft type specific data> = <meta_outpoint(36 bytes)> + <address(20 bytes)> + <totalSupply(8 bytes) + <tokenIndex(8 bytes)> + <genesisHash<20 bytes>) + <GenesisTxid(36 bytes)>
     static const int META_OUTPOINT_LEN = 36;
 
     static const int OP_PUSH_LEN = 2;
 
-    static int SENSIBLE_ID_OFFSET = ProtoHeader.PROTO_HEADER_OFFSET + ProtoHeader.GENESIS_TXID_LEN;
-    static int GENESIS_HASH_OFFSET = SENSIBLE_ID_OFFSET + ProtoHeader.HASH_LEN;
+    static const int DUST_LIMIT = 546;
+    static const int MAX_SATOSHIS = 2100000000000000;
+    static const int MAX_UINT64 = 18446744073709551615;
+    static const int MAX_BATCH = 10;
+    static const bytes SIG_HASH_ALL_BYTE = b'41';
+    // Expected trailing 5 bytes: dataLenField(4B LE = 150 = 0x96 = 2 + 148) + dataVersion(1B = 0xff).
+    static const bytes DATA_TAIL = b'96000000ff';
+
+    static int GENESISTX_ID_OFFSET = ProtoHeader.PROTO_HEADER_OFFSET + ProtoHeader.GENESIS_TXID_LEN;
+    static int GENESIS_HASH_OFFSET = GENESISTX_ID_OFFSET + ProtoHeader.HASH_LEN;
     static int TOKEN_INDEX_OFFSET = GENESIS_HASH_OFFSET + ProtoHeader.AMOUNT_LEN;
     static int TOTAL_SUPPLY_OFFSET = TOKEN_INDEX_OFFSET + ProtoHeader.AMOUNT_LEN;
     static int NFT_ADDRESS_OFFSET = TOTAL_SUPPLY_OFFSET + ProtoHeader.ADDRESS_LEN;
@@ -25,7 +34,7 @@ library NftProto {
     static int DATA_LEN = META_OUTPOINT_OFFSET + OP_PUSH_LEN;
 
     static function getGenesisTxid(bytes script, int slen) : bytes {
-        return script[slen - SENSIBLE_ID_OFFSET : slen - SENSIBLE_ID_OFFSET + ProtoHeader.GENESIS_TXID_LEN];
+        return script[slen - GENESISTX_ID_OFFSET : slen - GENESISTX_ID_OFFSET + ProtoHeader.GENESIS_TXID_LEN];
     }
 
     static function getGenesisHash(bytes script, int slen) : bytes {
@@ -78,10 +87,27 @@ library NftProto {
     }
 
     static function getNewGenesisScript(bytes script, int slen, bytes sensibleID, int tokenIndex) : bytes {
-        return script[: slen - TOKEN_INDEX_OFFSET] + Utils.toLEUnsigned(tokenIndex, 8) + script[slen - GENESIS_HASH_OFFSET : slen - SENSIBLE_ID_OFFSET] + sensibleID + script[slen - ProtoHeader.PROTO_HEADER_OFFSET :];
+        return script[: slen - TOKEN_INDEX_OFFSET] + Utils.toLEUnsigned(tokenIndex, 8) + script[slen - GENESIS_HASH_OFFSET : slen - GENESISTX_ID_OFFSET] + sensibleID + script[slen - ProtoHeader.PROTO_HEADER_OFFSET :];
     }
 
     static function checkProtoHeader(bytes script, int slen) : bool {
         return script[slen - ProtoHeader.PROTO_HEADER_OFFSET : slen - ProtoHeader.PROTO_HEADER_OFFSET + ProtoHeader.HEADER_LEN] == b'0100000003000000' + ProtoHeader.PROTO_FLAG;
+    }
+
+    static function checkDataLenStrict(bytes script, int slen) : bool {
+        return slen > DATA_LEN + 1
+            && script[slen - DATA_LEN - 1 : slen - DATA_LEN] == b'6a'
+            && script[slen - DATA_LEN : slen - DATA_LEN + 1] == b'4c'
+            && Utils.fromLEUnsigned(script[slen - DATA_LEN + 1 : slen - DATA_LEN + 2]) == DATA_LEN - OP_PUSH_LEN
+            && script[slen - ProtoHeader.DATA_VERSION_LEN :] == DATA_TAIL;
+    }
+
+    static function getNewNftScriptFull(bytes script, int slen, bytes metaOutpoint, bytes address, int tokenIndex) : bytes {
+        return script[: slen - META_OUTPOINT_OFFSET]
+            + metaOutpoint
+            + address
+            + script[slen - TOTAL_SUPPLY_OFFSET : slen - TOKEN_INDEX_OFFSET]
+            + Utils.toLEUnsigned(tokenIndex, 8)
+            + script[slen - GENESIS_HASH_OFFSET :];
     }
 }
