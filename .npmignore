@@ -9,3 +9,4 @@ tests
 src
 node_modules
 .env
+.worktrees
