@@ -1,11 +1,12 @@
-import "../protoHeader.scrypt";
+import "../protoheader.scrypt";
 
-// dataPart: nftCodeHash + nftID
+// dataPart: nftCodeHash(20B) + nftID(20B) + dataLenField(4B LE = 41 = 0x29) + dataVersion(1B = 0xff)
 
 library AmountCheckProto {
 
     static const int OP_PUSH_LEN = 1;
     static const int DATA_VERSION_LEN = 5;
+    static const bytes DATA_TAIL = b'29000000ff';
 
     static const int NFT_ID_OFFSET = ProtoHeader.DATA_VERSION_LEN + ProtoHeader.UNIQUE_ID_LEN;
 
@@ -19,5 +20,12 @@ library AmountCheckProto {
 
     static function getNftCodeHash(bytes script, int slen): bytes {
         return script[slen - NFT_CODE_HASH_OFFSET: slen - NFT_ID_OFFSET];
+    }
+
+    static function checkDataLen(bytes script, int slen): bool {
+        return slen > DATA_OFFSET + 1
+            && script[slen - DATA_OFFSET - 1 : slen - DATA_OFFSET] == b'6a'
+            && Utils.fromLEUnsigned(script[slen - DATA_OFFSET : slen - DATA_OFFSET + 1]) == NFT_CODE_HASH_OFFSET
+            && script[slen - DATA_VERSION_LEN :] == DATA_TAIL;
     }
 }

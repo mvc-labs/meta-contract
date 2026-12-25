@@ -1,0 +1,21 @@
+# Compiles the contract sources and compares the result with the committed descriptors,
+# see tools/verify-contracts.js.
+name: verify-contracts
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: yarn install --frozen-lockfile
+      # the descriptors were built with this compiler version, a newer one is not guaranteed to reproduce them
+      - run: npx mvc-scrypt download 1.19.0
+      - run: yarn verify-contracts

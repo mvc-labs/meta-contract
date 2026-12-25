@@ -32,13 +32,24 @@ library TxUtil {
     static const int TX_ID_LEN = 32;
 
     static const int TX_HEADER_LEN = 112;
+    // Canonical MVC v10 txHeader version prefix (nVersion = 10, little endian).
+    // A legacy (nVersion < 10) raw transaction is NOT a valid txHeader: its txid is
+    // hash256(rawTx), so it would satisfy the txid anchor below while leaving
+    // txHeader[8:12]/[12:16] (inputsLen/outputsLen) and txHeader[16:48]/[80:112]
+    // (inputHashRoot/outputHashRoot) fully attacker-controlled.
+    static const bytes TX_HEADER_VERSION = b'0a000000';
 
     static function verifyTxOutput(TxOutputProof txProof, bytes outpoint) : bool {
+
+        // Must be a canonical 112-byte MVC v10 txHeader (see TX_HEADER_VERSION).
+        require(len(txProof.txHeader) == TX_HEADER_LEN);
+        require(txProof.txHeader[: 4] == TX_HEADER_VERSION);
 
         require(hash256(txProof.txHeader) == outpoint[:32]);
         int outputIndex = Utils.fromLEUnsigned(outpoint[32:]);
 
         int outputsLen = Utils.fromLEUnsigned(txProof.txHeader[12: 16]);
+        require(outputIndex < outputsLen);
         bytes outputHashRoot = txProof.txHeader[80: 112];
         // verify hashProof
         require(len(txProof.hashProof) == outputsLen * 40);
@@ -55,6 +66,10 @@ library TxUtil {
     }
 
     static function verifyTxInput(bytes txHeader, int inputIndex, TxInputProof proof): bool {
+        // Must be a canonical 112-byte MVC v10 txHeader (see TX_HEADER_VERSION).
+        require(len(txHeader) == TX_HEADER_LEN);
+        require(txHeader[: 4] == TX_HEADER_VERSION);
+
         int inputsLen = Utils.fromLEUnsigned(txHeader[8: 12]);
         bytes inputHashRoot = txHeader[16: 48];
         require(inputIndex < inputsLen);

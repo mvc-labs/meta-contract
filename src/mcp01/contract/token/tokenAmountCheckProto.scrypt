@@ -1,4 +1,4 @@
-import "../protoHeader.scrypt";
+import "../protoheader.scrypt";
 
 // dataPart: inputIndexArray(optional) + nSenders(4 bytes) + receiverTokenAmountArray + receiverArray + nReceivers(4 bytes) + tokenCodeHash + tokenID
 
