@@ -1,4 +1,4 @@
-import { buildScriptData } from '../../common/tokenUtil'
+import { buildScriptData, getUInt64BufFromBN } from '../../common/tokenUtil'
 import BN = require('../../bn.js/index.js')
 import * as proto from '../../common/protoheader'
 import { toHex } from '../../scryptlib'
@@ -103,7 +103,7 @@ export function newDataPart({
 
   let tokenIndexBuf = Buffer.alloc(TOKEN_INDEX_LEN, 0)
   if (tokenIndex) {
-    tokenIndexBuf = tokenIndex.toBuffer({ endian: 'little', size: 8 })
+    tokenIndexBuf = getUInt64BufFromBN(tokenIndex)
   }
 
   const sellerAddressBuf = Buffer.alloc(SELLER_ADDRESS_LEN, 0)
@@ -113,7 +113,7 @@ export function newDataPart({
 
   let priceBuf = Buffer.alloc(SATOSHIS_PRICE_LEN, 0)
   if (satoshisPrice) {
-    priceBuf = satoshisPrice.toBuffer({ endian: 'little', size: 8 })
+    priceBuf = getUInt64BufFromBN(satoshisPrice)
   }
 
   const nftIDBuf = Buffer.alloc(NFT_ID_LEN, 0)

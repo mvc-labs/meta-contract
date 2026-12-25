@@ -28,6 +28,8 @@ import * as BN from '../../src/bn.js'
 import * as ftProto from '../../src/mcp02/contract-proto/token.proto'
 import * as ftCheckProto from '../../src/mcp02/contract-proto/tokenTransferCheck.proto'
 import * as nftProto from '../../src/mcp01/contract-proto/nft.proto'
+import * as nftSellProto from '../../src/mcp01/contract-proto/nftSell.proto'
+import * as ftUnlockCheckProto from '../../src/mcp02/contract-proto/tokenUnlockContractCheck.proto'
 import { TokenFactory } from '../../src/mcp02/contract-factory/token'
 import { BURN_ADDRESS } from '../../src/mcp02/constants'
 import {
@@ -1457,5 +1459,47 @@ describe('L-2 genesis input index of a mint tx', () => {
     // a mint composed by the sdk keeps the genesis input first and keeps working the same way
     const third = await ftManager.mint({ ...mintArgs, tokenAmount: '3000' })
     verifyAllInputs(third.tx, api.txMap)
+  })
+})
+
+describe('R-1 uint64 fields of the unlock check and nft sell data parts', () => {
+  it('out of range amounts are rejected instead of shifting the fixed-width data part', () => {
+    const address = mvc.PrivateKey.fromRandom(API_NET.MAIN).toAddress(API_NET.MAIN)
+    const unlockCheckPart = (amount: BN) =>
+      ftUnlockCheckProto.newDataPart({
+        inputTokenIndexArray: [0],
+        nSender: 1,
+        receiverTokenAmountArray: [amount],
+        receiverArray: [address],
+        nReceivers: 1,
+        tokenCodeHash: 'aa'.repeat(20),
+        tokenID: 'bb'.repeat(20),
+      })
+    const sellPart = (field: 'tokenIndex' | 'satoshisPrice', value: BN) =>
+      nftSellProto.newDataPart({
+        codehash: 'aa'.repeat(20),
+        genesis: 'bb'.repeat(20),
+        tokenIndex: new BN(1),
+        sellerAddress: '11'.repeat(20),
+        satoshisPrice: new BN(1000),
+        nftID: 'cc'.repeat(20),
+        [field]: value,
+      })
+
+    // the uint64 maximum keeps the width of a small value, and anything beyond it is refused
+    const staysFixedWidth = (build: (amount: BN) => Buffer, small: string) => {
+      expect(build(new BN(UINT64_MAX)).length).to.equal(build(new BN(small)).length)
+      expectInvalidArgument(() => build(new BN(UINT64_OVERFLOW)), 'uint64')
+      expectInvalidArgument(() => build(new BN(-5)), 'uint64')
+    }
+    staysFixedWidth(unlockCheckPart, '1')
+    staysFixedWidth((v) => sellPart('tokenIndex', v), '1')
+    staysFixedWidth((v) => sellPart('satoshisPrice', v), '1000')
+
+    const sellScript = sellPart('tokenIndex', new BN(UINT64_MAX))
+    expect(nftSellProto.getTokenIndex(sellScript).toString(10)).to.equal(UINT64_MAX)
+    expect(
+      nftSellProto.getSatoshisPrice(sellPart('satoshisPrice', new BN(UINT64_MAX))).toString(10)
+    ).to.equal(UINT64_MAX)
   })
 })
