@@ -432,22 +432,6 @@ describe('MCP01 NFT v3 & SIGHASH_ALL Market V2 SDK (Real MVC VM)', () => {
     expect(errV2Issue).to.not.equal(null)
     expect(errV2Issue!.message).to.include('Legacy MCP01 NFT v1/v2 issue is retired')
 
-    // 3. Reject legacy NftSell sell/cancelSell/buy on NFT v3 codehash
-    let errV3LegacySell: Error | null = null
-    try {
-      await issuerMgr.sell({
-        genesis: '22'.repeat(20),
-        codehash: NftContractUtil.tokenCodeHashV3,
-        tokenIndex: '0',
-        sellerWif: issuerWif,
-        price: 50000,
-      })
-    } catch (e: any) {
-      errV3LegacySell = e
-    }
-    expect(errV3LegacySell).to.not.equal(null)
-    expect(errV3LegacySell!.message).to.include('NftMarketV2Sdk')
-
     // 4. Construct an on-chain legacy v2 genesis + v2 minted NFT, verify:
     //    (a) NftManager.mint() REJECTS the legacy v2 genesis UTXO
     //    (b) NftManager.transfer() STILL TRANSFERS the legacy v2 NFT cleanly on real MVC VM

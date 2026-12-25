@@ -558,60 +558,6 @@ describe('MH-2 NftManager fee change address', () => {
     verifyAllInputs(noPurse.tx, api.txMap)
     expect(p2pkhOutputAddresses(noPurse.tx)).to.deep.equal([bobAddr.toString()])
   })
-
-  it('legacy sell() forwards the seller key and change address to the transfer tx', async () => {
-    const api = new InMemoryApi(network)
-    const seller = random(231, 20_000_000, api)
-    const buyer = random(232, 1_000_000, api)
-    const sellerAddr = seller.toAddress(network)
-    const buyerAddr = buyer.toAddress(network)
-    const sellerWif = seller.toWIF()
-
-    const issuerMgr = new NftManager({ purse: sellerWif, network, apiTarget: 0 as any, feeb: 1 })
-    ;(issuerMgr as any)._api = api
-    const genRes = await issuerMgr.genesis({ totalSupply: '1' })
-    const mintRes = await issuerMgr.mint({
-      sensibleId: genRes.sensibleId,
-      metaTxId: '11'.repeat(32),
-      metaOutputIndex: 0,
-      receiverAddress: sellerAddr,
-    })
-    const nftScript = mintRes.tx.outputs[1].script
-
-    // the legacy sell path is v2-only and needs v2 chain state, so stub the lookups and
-    // capture what createSellTx hands to createTransferTx
-    ;(api as any).getNonFungibleTokenUnspentDetail = async () => ({
-      txId: mintRes.txid,
-      outputIndex: 1,
-      tokenAddress: sellerAddr.toString(),
-    })
-    ;(issuerMgr as any).pretreatNftUtxo = async () => ({
-      txId: mintRes.txid,
-      outputIndex: 1,
-      satoshis: 2000,
-      lockingScript: nftScript,
-      preLockingScript: nftScript,
-      nftAddress: sellerAddr,
-    })
-    let transferArgs: any
-    ;(issuerMgr as any).createTransferTx = async (args: any) => {
-      transferArgs = args
-      return { txComposer: new TxComposer() }
-    }
-
-    await issuerMgr.sell({
-      genesis: genRes.genesis,
-      codehash: NftContractUtil.tokenCodeHash,
-      tokenIndex: '0',
-      sellerWif,
-      price: 30000,
-      changeAddress: buyerAddr.toString(),
-      noBroadcast: true,
-    })
-
-    expect(transferArgs.changeAddress.toString()).to.equal(buyerAddr.toString())
-    expect(transferArgs.senderPrivateKey.toWIF()).to.equal(sellerWif)
-  })
 })
 
 describe('M-2 FtManager.burn fee utxo keys', () => {

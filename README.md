@@ -156,47 +156,9 @@ const result = await nftManager.transfer({
 console.log(result)
 ```
 
-### Sell
+### Market
 
-Sell #1 NFT
-
-```js
-let { sellTx, tx } = await nft.sell({
-  genesis,
-  codehash,
-  tokenIndex: '1',
-  sellerWif: Alice.wif,
-  price: 2000,
-})
-```
-
-### Cancel Sell
-
-Cancel Sell #1 NFT
-
-```js
-let { unlockCheckTx, tx } = await nft.cancelSell({
-  genesis,
-  codehash,
-  tokenIndex: '1',
-
-  sellerWif: Alice.wif,
-})
-```
-
-### Buy
-
-Buy #1 NFT
-
-```js
-let { unlockCheckTx, tx } = await nft.buy({
-  codehash,
-  genesis,
-  tokenIndex: '1',
-  buyerWif: Bob.wif,
-  buyerAddress: Bob.Address,
-})
-```
+Listing, buying and cancelling an NFT v3 goes through `NftMarketV2Sdk` in `src/mcp01/market-v2`. The former `sell`, `cancelSell` and `buy` methods of `SensibleNFT` only served NFT v1/v2 through the legacy `NftSell` contract and have been removed.
 
 ## Example
 
