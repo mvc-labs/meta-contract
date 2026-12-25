@@ -2752,14 +2752,6 @@ export class SensibleNFT {
     return { unlockCheckTxComposer, txComposer }
   }
 
-  /**
-   * Query the NFT list under this address.
-   * @param address
-   * @returns
-   */
-  async getSummary(address: string) {
-    return await this.api.getNonFungibleTokenSummary(address)
-  }
 
   /**
    * Query a kind of NFT tokens held by address.

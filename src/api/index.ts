@@ -49,16 +49,6 @@ export type FungibleTokenSummary = {
   decimal: number
 }
 
-export type NonFungibleTokenSummary = {
-  codehash: string
-  genesis: string
-  sensibleId: string
-  count: string
-  pendingCount: string
-  metaTxId: string
-  metaOutputIndex: number
-  supply: string
-}
 
 export type FungibleTokenBalance = {
   balance: string
@@ -89,10 +79,6 @@ export type AuthorizationOption = {
   privateKey?: any
 }
 
-export type OutpointSpent = {
-  spentTxId: string
-  spentInputIndex: number
-}
 export interface ApiBase {
   authorize: (options: AuthorizationOption) => void
   getUnspents: (address: string, flag?: string) => Promise<SA_utxo[]>
@@ -124,8 +110,6 @@ export interface ApiBase {
     tokenIndex: string
   ): Promise<NonFungibleTokenUnspent>
 
-  getNonFungibleTokenSummary(address: string): Promise<NonFungibleTokenSummary[]>
-
   getBalance(address: string): Promise<{
     balance: number
     pendingBalance: number
@@ -141,8 +125,6 @@ export interface ApiBase {
   getNftSellList(codehash: string, genesis: string, cursor?: number, size?: number): Promise<NftSellUtxo[]>
 
   getNftSellListByAddress(address: string, cursor?: number, size?: number): Promise<NftSellUtxo[]>
-
-  getOutpointSpent(txId: string, index: number): Promise<OutpointSpent>
 
   getXpubLiteUtxo(xpub: string): Promise<any>
 
@@ -232,10 +214,6 @@ export class Api implements ApiBase {
     return this.apiHandler.getNonFungibleTokenUnspentDetail(codehash, genesis, tokenIndex)
   }
 
-  async getNonFungibleTokenSummary(address: string) {
-    return this.apiHandler.getNonFungibleTokenSummary(address)
-  }
-
   async getNftSellUtxo(codehash: string, genesis: string, tokenIndex: string, includesNotReady?: boolean) {
     return this.apiHandler.getNftSellUtxo(codehash, genesis, tokenIndex, includesNotReady)
   }
@@ -246,10 +224,6 @@ export class Api implements ApiBase {
 
   async getNftSellListByAddress(address: string, cursor?: number, size?: number) {
     return this.apiHandler.getNftSellListByAddress(address, cursor, size)
-  }
-
-  async getOutpointSpent(txId: string, index: number) {
-    return this.apiHandler.getOutpointSpent(txId, index)
   }
 
   async getXpubLiteUtxo(xpub: string) {
