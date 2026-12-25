@@ -97,6 +97,16 @@ function checkParamCodehash(codehash) {
   )
 }
 
+//Issuing and minting sign every fee input right away, so the key of every fee utxo has to be known
+function checkParamFeeUtxoKeys(utxos: Utxo[], utxoPrivateKeys: mvc.PrivateKey[]) {
+  if (utxoPrivateKeys.length < utxos.length) {
+    throw new CodeError(
+      ErrCode.EC_INVALID_ARGUMENT,
+      'the fee utxos have no private key to sign with: provide the wif of every utxo'
+    )
+  }
+}
+
 export function determineCodehashVersion(codehash: string) {
   if (
     codehash == ContractUtil.tokenCodeHashV3 ||
@@ -371,6 +381,7 @@ export class FtManager {
     )
 
     const utxoInfo = await prepareUtxos(this.purse, this.api, this.network, utxosInput)
+    checkParamFeeUtxoKeys(utxoInfo.utxos, utxoInfo.utxoPrivateKeys)
     if (changeAddress) {
       changeAddress = new mvc.Address(changeAddress, this.network)
     } else {
@@ -478,6 +489,7 @@ export class FtManager {
     }
 
     const utxoInfo = await this._pretreatUtxos(utxos)
+    checkParamFeeUtxoKeys(utxoInfo.utxos, utxoInfo.utxoPrivateKeys)
     if (changeAddress) {
       changeAddress = new mvc.Address(changeAddress, this.network)
     } else {

@@ -407,6 +407,35 @@ describe('L-1 utxo private key alignment', () => {
     expect(fromAddress.utxoPrivateKeys).to.deep.equal([])
   })
 
+  it('fee utxos without a key are refused with a clear error instead of a TypeError when signing', async () => {
+    const api = new InMemoryApi(network)
+    const issuer = mvc.PrivateKey.fromRandom(network)
+    const receiver = mvc.PrivateKey.fromRandom(network).toAddress(network)
+    api.addTx(makeFundingTx(issuer.toAddress(network), 50_000_000, 214))
+    const keyless = ((await api.getUnspents(issuer.toAddress(network).toString())) as any[]).map(
+      ({ txId, outputIndex, satoshis, address }) => ({ txId, outputIndex, satoshis, address })
+    )
+
+    const ftManager = new FtManager({ network, purse: issuer.toWIF(), feeb: 1 })
+    ;(ftManager as any)._api = api
+    const genesisArgs = { tokenName: 'A', tokenSymbol: 'A', decimalNum: 8, genesisWif: issuer.toWIF() }
+    await expectInvalidArgumentAsync(
+      ftManager.genesis({ ...genesisArgs, utxos: keyless }),
+      'no private key to sign with'
+    )
+    const genRes = await ftManager.genesis(genesisArgs)
+    await expectInvalidArgumentAsync(
+      ftManager.mint({
+        sensibleId: genRes.sensibleId,
+        genesisWif: issuer.toWIF(),
+        receiverAddress: receiver.toString(),
+        tokenAmount: '1',
+        utxos: keyless,
+      }),
+      'no private key to sign with'
+    )
+  })
+
   it('NftManager.genesis signs custom wif utxos without mutating them', async () => {
     const api = new InMemoryApi(network)
     const funder = mvc.PrivateKey.fromRandom(network)
