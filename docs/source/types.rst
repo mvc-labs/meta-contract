@@ -159,19 +159,6 @@ NftSellUtxo
 
 
 
-.. _SellUtxo:
-
-SellUtxo
-=====================
-.. code-block:: javascript
-
-    type SellUtxo = {
-        txId: string;
-        outputIndex: number;
-        sellerAddress: string;
-        satoshisPrice: number;
-    };
-
 .. _MetaidOutpoint:
 
 MetaidOutpoint
