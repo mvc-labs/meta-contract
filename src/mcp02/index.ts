@@ -749,21 +749,32 @@ export class FtManager {
 
     let txHex = await this.api.getRawTxData(genesisUtxo.txId)
     const tx = new mvc.Transaction(txHex)
-    //The genesis input of the tx is not necessarily its first input
+    //The genesis input of the tx is not necessarily its first input, and the tx may spend genesis
+    //utxos of other tokens, which share the genesis codehash. It is the input spending the first
+    //genesis output, or a genesis output carrying the same sensibleID
     let prevInputIndex = 0
-    tx.inputs.find((input, inputIndex) => {
-      let script = new mvc.Script(input.script)
-      if (script.chunks.length > 0) {
-        const lockingScriptBuf = TokenUtil.getLockingScriptFromPreimage(script.chunks[0].buf)
-        if (
-          lockingScriptBuf &&
-          ftProto.getQueryCodehash(lockingScriptBuf) == genesisContract.getCodeHash()
-        ) {
+    const genesisScriptBuf = tx.outputs[genesisUtxo.outputIndex].script.toBuffer()
+    const { txid: genesisTxid, index: genesisIndex } = ftProto.getSensibleID(genesisScriptBuf)
+    if (genesisTxid != '00'.repeat(32)) {
+      tx.inputs.find((input, inputIndex) => {
+        if (input.prevTxId.toString('hex') == genesisTxid && input.outputIndex == genesisIndex) {
           prevInputIndex = inputIndex
           return true
         }
-      }
-    })
+        let script = new mvc.Script(input.script)
+        if (script.chunks.length > 0) {
+          const lockingScriptBuf = TokenUtil.getLockingScriptFromPreimage(script.chunks[0].buf)
+          if (
+            lockingScriptBuf &&
+            ftProto.getQueryCodehash(lockingScriptBuf) == genesisContract.getCodeHash() &&
+            ftProto.getQuerySensibleID(lockingScriptBuf) == ftProto.getQuerySensibleID(genesisScriptBuf)
+          ) {
+            prevInputIndex = inputIndex
+            return true
+          }
+        }
+      })
+    }
     const genesisTxInput = tx.inputs[prevInputIndex]
     let preTxId = genesisTxInput.prevTxId.toString('hex')
     let preOutputIndex = genesisTxInput.outputIndex

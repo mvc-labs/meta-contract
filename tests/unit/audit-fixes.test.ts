@@ -1494,6 +1494,77 @@ describe('L-2 genesis input index of a mint tx', () => {
     const third = await ftManager.mint({ ...mintArgs, tokenAmount: '3000' })
     verifyAllInputs(third.tx, api.txMap)
   })
+
+  it('mint() tells its genesis input from genesis utxos of other tokens spent by the same tx', async () => {
+    const api = new InMemoryApi(network)
+    const issuer = mvc.PrivateKey.fromRandom(network)
+    const receiver = mvc.PrivateKey.fromRandom(network).toAddress(network)
+    api.addTx(makeFundingTx(issuer.toAddress(network), 200_000_000, 221))
+
+    const ftManager = new FtManager({ network, purse: issuer.toWIF(), feeb: 1, debug: true })
+    ;(ftManager as any)._api = api
+    const genesis = (name: string) => ftManager.genesis({ tokenName: name, tokenSymbol: name, decimalNum: 8 })
+    const tokenA = await genesis('TOKEN_A')
+    const tokenB = await genesis('TOKEN_B')
+    const mintArgs = (token: { sensibleId: string }, amount: string) => ({
+      sensibleId: token.sensibleId,
+      genesisWif: issuer.toWIF(),
+      receiverAddress: receiver.toString(),
+      tokenAmount: amount,
+    })
+
+    // the first genesis of token B and the unlock its own mint tx carries
+    const mintB = (await ftManager.mint({ ...mintArgs(tokenB, '10'), noBroadcast: true })).tx
+    const firstGenesisB = {
+      txId: mintB.inputs[0].prevTxId.toString('hex'),
+      outputIndex: mintB.inputs[0].outputIndex,
+      lockingScript: mintB.inputs[0].output.script,
+      satoshis: mintB.inputs[0].output.satoshis,
+    }
+
+    // Compose the mint of A with the first genesis of B spent ahead of it, then give that input
+    // the unlock of B: it stands in for a tx of other tooling that mints two tokens at once
+    const realAddContractInput = txHelpers.addContractInput
+    ;(txHelpers as any).addContractInput = (composer: TxComposer, utxo: any, address: string, type: any) => {
+      realAddContractInput(composer, firstGenesisB as any, address, type)
+      return realAddContractInput(composer, utxo, address, type)
+    }
+    let mintA: mvc.Transaction
+    try {
+      mintA = (await ftManager.mint({ ...mintArgs(tokenA, '20'), noBroadcast: true })).tx
+    } finally {
+      ;(txHelpers as any).addContractInput = realAddContractInput
+    }
+    expect(mintA.inputs.length).to.equal(3)
+    const foreignMint = new mvc.Transaction()
+    foreignMint.version = mintA.version
+    mintA.inputs.forEach((input, i) =>
+      foreignMint.addInput(
+        new mvc.Transaction.Input({
+          prevTxId: input.prevTxId,
+          outputIndex: input.outputIndex,
+          script: i === 0 ? mintB.inputs[0].script : input.script,
+          output: input.output,
+        })
+      )
+    )
+    mintA.outputs.forEach((o) =>
+      foreignMint.addOutput(new mvc.Transaction.Output({ script: o.script, satoshis: o.satoshis }))
+    )
+    api.addTx(foreignMint)
+
+    // input 0 spends the first genesis of B, input 1 the first genesis of A: A must pick index 1
+    const located: number[] = []
+    const prepare = (ftManager as any)._prepareMintUtxo.bind(ftManager)
+    ;(ftManager as any)._prepareMintUtxo = async (args: any) => {
+      const prepared = await prepare(args)
+      located.push(prepared.genesisUtxo.satotxInfo.prevInputIndex)
+      return prepared
+    }
+    const minted = await ftManager.mint(mintArgs(tokenA, '30'))
+    expect(located).to.deep.equal([1])
+    verifyAllInputs(minted.tx, api.txMap)
+  })
 })
 
 describe('R-1 uint64 fields of the unlock check and nft sell data parts', () => {
