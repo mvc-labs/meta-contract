@@ -21,7 +21,7 @@ import { CYBER3 } from '../../src/api/CYBER3'
 import { APIMVC } from '../../src/api/APIMVC'
 import { ServerNet } from '../../src/net/ServerNet'
 import { redactHeaders } from '../../src/net/utils'
-import { getProtoType, hasProtoFlag, PROTO_TYPE } from '../../src/common/protoheader'
+import { getProtoType, hasProtoFlag, PROTO_TYPE, PROTO_TYPE_OFFSET } from '../../src/common/protoheader'
 import { prepareUtxos, resolveUtxoPrivateKeys } from '../../src/helpers/transactionHelpers'
 import * as TokenUtil from '../../src/common/tokenUtil'
 import * as BN from '../../src/bn.js'
@@ -760,6 +760,19 @@ describe('MH-1 / L-3 decoder codehash whitelist', () => {
       FROZEN_NFT_V3_CODEHASHES.tokenCodeHash,
       FROZEN_NFT_V3_CODEHASHES.tokenGenesisCodeHash,
     ])
+  })
+
+  it('FtManager.parseTokenScript refuses a known codehash whose proto type is not FT', () => {
+    const network = API_NET.MAIN
+    const scriptBuf = ftTokenScript(new BN(1))
+    expect(FtManager.parseTokenScript(scriptBuf, network)).to.not.equal(null)
+
+    // a codehash shared with another proto type (the legacy e205939a... is on both whitelists)
+    // must not turn an NFT typed output into an FT
+    const nftTyped = Buffer.from(scriptBuf)
+    nftTyped.writeUInt32LE(PROTO_TYPE.NFT, nftTyped.length - PROTO_TYPE_OFFSET)
+    expect(getProtoType(nftTyped)).to.equal(PROTO_TYPE.NFT)
+    expect(FtManager.parseTokenScript(nftTyped, network)).to.equal(null)
   })
 })
 

@@ -50,7 +50,7 @@ import {
 } from '../helpers/transactionHelpers'
 import { getGenesisIdentifiers } from '../helpers/contractHelpers'
 import { dummyTxId } from '../common/dummy'
-import { hasProtoFlag } from '../common/protoheader'
+import { getProtoType, hasProtoFlag, PROTO_TYPE } from '../common/protoheader'
 import {
   TOKEN_UNLOCK_TYPE,
   TokenUnlockContractCheckFactory,
@@ -2959,7 +2959,7 @@ export class FtManager {
     protoVersion: number
     protoType: number
   } {
-    if (!hasProtoFlag(scriptBuf)) {
+    if (!hasProtoFlag(scriptBuf) || getProtoType(scriptBuf) !== PROTO_TYPE.FT) {
       return null
     }
     // Anyone can append the proto flag to arbitrary data, so only an output of a known
