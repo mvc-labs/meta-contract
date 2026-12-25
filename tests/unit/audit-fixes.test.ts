@@ -943,6 +943,27 @@ describe('M-4 Wallet', () => {
     expect(paged.inputs.length).to.equal(2)
     expect(calls).to.equal(3)
   })
+
+  it('merge() keeps paging behind an inclusive cursor that repeats the last outpoint of a page', async () => {
+    const api = new InMemoryApi(network)
+    const wallet = fundedWallet(api, 20_000, 265)
+    for (const nonce of [266, 267, 268]) api.addTx(makeFundingTx(wallet.address, 20_000, nonce))
+    const all = await api.getUnspents(wallet.address.toString())
+    expect(all.length).to.equal(4)
+
+    // every page after the first starts with the last outpoint of the page before it
+    const pages = [all.slice(0, 2), all.slice(1, 3), all.slice(2, 4), all.slice(3)]
+    ;(api as any).getUnspents = async (_address: string, flag?: string) => {
+      const page = flag ? pages[Number(flag)] : pages[0]
+      const next = pages.indexOf(page) + 1
+      return page.map((v) => ({ ...v, flag: next < pages.length ? String(next) : undefined }))
+    }
+
+    const res = await wallet.merge({ noBroadcast: true })
+    const tx = new mvc.Transaction(res.txHex)
+    verifyAllInputs(tx, api.txMap)
+    expect(tx.inputs.length).to.equal(4)
+  })
 })
 
 describe('M-7 api credentials', () => {

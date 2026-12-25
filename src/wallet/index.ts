@@ -115,7 +115,8 @@ export class Wallet {
     const txComposer = new TxComposer()
     let utxos = []
     //An api without cursor paging repeats the first page for any flag (or reports none),
-    //so paging stops as soon as a page brings no new outpoint
+    //so paging stops as soon as a page brings no new outpoint. A page may still repeat
+    //the last outpoint of the page before it, which says nothing about the pages after it
     const seen = new Set<string>()
     let currentUtxos = await this.blockChainApi.getUnspents(this.address.toString())
     while (currentUtxos.length) {
@@ -127,7 +128,7 @@ export class Wallet {
       })
       utxos = [...utxos, ...newUtxos]
       const flag = currentUtxos[currentUtxos.length - 1].flag
-      if (!flag || newUtxos.length < currentUtxos.length) break
+      if (!flag || newUtxos.length === 0) break
       currentUtxos = await this.blockChainApi.getUnspents(this.address.toString(), flag)
     }
     utxos.forEach((v) => {
