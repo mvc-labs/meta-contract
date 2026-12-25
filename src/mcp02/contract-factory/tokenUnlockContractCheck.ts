@@ -1,7 +1,20 @@
+import * as mvc from '../../mvc'
 import { ContractAdapter } from '../../common/ContractAdapter'
 import { buildContractClass, Bytes, FunctionCall, SigHashPreimage, toHex } from '../../scryptlib'
 import * as proto from '../contract-proto/tokenUnlockContractCheck.proto'
-import { dummyCodehash } from '../../common/dummy'
+import { dummyAddress, dummyCodehash } from '../../common/dummy'
+import * as TokenUtil from '../../common/tokenUtil'
+import { TokenFactory } from './token'
+import {
+  TX_HEADER_LEN,
+  TX_OUTPUT_PROOF_ENTRY_LEN,
+  TokenInputShape,
+  dataPartScriptCode,
+  dummyPreimage,
+  dummyPrevouts,
+  sizedBytes,
+  toTokenInputShapes,
+} from './unlockingScriptSize'
 
 export enum TOKEN_UNLOCK_TYPE {
   IN_2_OUT_5 = 1,
@@ -225,15 +238,63 @@ export class TokenUnlockContractCheckFactory {
     return contract.lockingScript.toBuffer().length
   }
 
+  /**
+   * Size of the unlocking script of the unlock check input of a burn transaction.
+   * The script is built from placeholder data of the real lengths, so it only depends on the
+   * contract type, the token inputs, the fee inputs and the opreturn output.
+   */
   public static calUnlockingScriptSize(
     checkType: TOKEN_UNLOCK_TYPE,
     mvcInputLen: number,
-    tokenInputLen: number,
+    tokenInputs: number | TokenInputShape[],
     tokenOutputLen: number,
-    opreturnData: any
+    opreturnData: any,
+    version: number = 2
   ): number {
-    // todo finish this
-    return 1000
+    const contract = this.getDummyInstance(checkType, version)
+    const shapes = toTokenInputShapes(tokenInputs)
+    const tokenInputLen = shapes.length
+    // A burn has no token output, so every output is spelled out in otherOutputArray:
+    // the change output and the optional opreturn output.
+    const outputs = [
+      Buffer.concat([
+        TokenUtil.getUInt64Buf(1),
+        TokenUtil.writeVarint(mvc.Script.buildPublicKeyHashOut(dummyAddress).toBuffer()),
+      ]),
+    ]
+    if (opreturnData) {
+      outputs.push(
+        Buffer.concat([
+          TokenUtil.getUInt64Buf(0),
+          TokenUtil.writeVarint(mvc.Script.buildSafeDataOut(opreturnData).toBuffer()),
+        ])
+      )
+    }
+    const otherOutputArray = Buffer.concat(
+      outputs.map((buf) => Buffer.concat([TokenUtil.getUInt32Buf(buf.length), buf]))
+    )
+
+    const unlock = contract.unlock({
+      txPreimage: dummyPreimage(contract.lockingScript, dataPartScriptCode(contract.lockingScript)),
+      prevouts: dummyPrevouts(tokenInputLen + mvcInputLen + 1),
+      tokenScript: sizedBytes(TokenFactory.getOutputScriptSize(version)),
+
+      tokenTxHeaderArray: sizedBytes(TX_HEADER_LEN * tokenInputLen),
+      // one output hash proof per token input, each behind its own length prefix
+      tokenTxHashProofArray: sizedBytes(
+        shapes.reduce((sum, shape) => sum + 4 + TX_OUTPUT_PROOF_ENTRY_LEN * shape.txOutputCount, 0)
+      ),
+      tokenSatoshiBytesArray: sizedBytes(8 * tokenInputLen),
+
+      inputTokenAddressArray: sizedBytes(20 * tokenInputLen),
+      inputTokenAmountArray: sizedBytes(8 * tokenInputLen),
+
+      nOutputs: outputs.length,
+      tokenOutputIndexArray: new Bytes(''),
+      tokenOutputSatoshis: 0,
+      otherOutputArray: new Bytes(otherOutputArray.toString('hex')),
+    })
+    return unlock.toScript().toBuffer().length
   }
 
   public static getDummyInstance(unlockType: TOKEN_UNLOCK_TYPE, version: number = 2) {

@@ -3,7 +3,7 @@ import * as mvc from '../../mvc'
 import * as proto from '../../common/protoheader'
 import * as Utils from '../../common/utils'
 import { toHex } from '../../scryptlib'
-import { buildScriptData } from '../../common/tokenUtil'
+import { buildScriptData, getUInt64BufFromBN } from '../../common/tokenUtil'
 export const PROTO_VERSION = 1
 export const SIGNER_NUM = 5
 export const SIGNER_VERIFY_NUM = 3
@@ -168,7 +168,7 @@ export function getDataPart(script: Buffer): Buffer {
 }
 
 export function getNewTokenScript(scriptBuf: Buffer, address: Buffer, tokenAmount: BN): Buffer {
-  const amountBuf = tokenAmount.toBuffer({ endian: 'little', size: 8 })
+  const amountBuf = getUInt64BufFromBN(tokenAmount)
   const firstBuf = scriptBuf.slice(0, scriptBuf.length - TOKEN_ADDRESS_OFFSET)
   const newScript = Buffer.concat([
     firstBuf,
@@ -222,9 +222,7 @@ export function newDataPart({
 
   let tokenAmountBuf = Buffer.alloc(TOKEN_AMOUNT_LEN, 0)
   if (tokenAmount) {
-    tokenAmountBuf = tokenAmount
-      .toBuffer({ endian: 'little', size: TOKEN_AMOUNT_LEN })
-      .slice(0, TOKEN_AMOUNT_LEN)
+    tokenAmountBuf = getUInt64BufFromBN(tokenAmount)
   }
 
   const genesisHashBuf = Buffer.alloc(GENESIS_HASH_LEN, 0)

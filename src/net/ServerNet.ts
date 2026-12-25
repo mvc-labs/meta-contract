@@ -1,5 +1,6 @@
 import {Net} from '.'
 import * as Utils from './utils'
+import { redactHeaders } from './utils'
 import fetch from 'node-fetch'
 
 type HttpConfig = {
@@ -39,20 +40,21 @@ export class ServerNet {
         delete options.gzip
 
         fetch(url, options)
-            .then((res: any) => {
+            .then(async (res: any) => {
                 if (res.status >= 200 && res.status < 300) {
                     resolve(res.json())
                 } else {
-                    console.log('request failed.', reqData)
+                    const body = await res.text()
+                    console.log('request failed.', { ...reqData, headers: redactHeaders(reqData.headers) })
                     reject(
                         new Error(
-                            `RequestError: statuCode:${res.statusCode} statusMessage:${res.statusMessage} body:${res.json()}`
+                            `RequestError: statusCode:${res.status} statusMessage:${res.statusText} body:${body}`
                         )
                     )
                 }
             })
             .catch((err: any) => {
-                console.log('request failed.', reqData)
+                console.log('request failed.', { ...reqData, headers: redactHeaders(reqData.headers) })
                 reject(err)
             })
     }

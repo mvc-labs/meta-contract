@@ -24,25 +24,24 @@ export class TxDecoder {
     let scriptBuf = output.script.toBuffer()
     if (proto.hasProtoFlag(scriptBuf)) {
       let protoType = proto.getProtoType(scriptBuf)
+      // parseTokenScript returns null unless the output belongs to a known contract: the proto
+      // flag alone can be appended to arbitrary data, so it no longer makes an output a token
+      let data = null
       if (protoType == proto.PROTO_TYPE.NFT) {
-        return {
-          type: OutputType.SENSIBLE_NFT,
-          satoshis: output.satoshis,
-          data: NftManager.parseTokenScript(scriptBuf, network),
-        }
+        data = NftManager.parseTokenScript(scriptBuf, network)
       } else if (protoType == proto.PROTO_TYPE.FT) {
+        data = FtManager.parseTokenScript(scriptBuf, network)
+      }
+      if (data) {
         return {
-          type: OutputType.SENSIBLE_FT,
+          type:
+            protoType == proto.PROTO_TYPE.NFT ? OutputType.SENSIBLE_NFT : OutputType.SENSIBLE_FT,
           satoshis: output.satoshis,
-          data: FtManager.parseTokenScript(scriptBuf, network),
-        }
-      } else {
-        return {
-          type: OutputType.UNKNOWN,
-          satoshis: output.satoshis,
+          data,
         }
       }
-    } else if (output.script.isPublicKeyHashOut()) {
+    }
+    if (output.script.isPublicKeyHashOut()) {
       return {
         type: OutputType.P2PKH,
         satoshis: output.satoshis,

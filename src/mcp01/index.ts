@@ -11,6 +11,7 @@ import {
   addContractOutput,
   addOpreturnOutput,
   addP2PKHInputs,
+  addRequiredChangeOutput,
   checkFeeRate,
   getLatestGenesisInfo,
   getNftInfo,
@@ -96,6 +97,18 @@ export function determineNftCodehashVersion(codehash: string) {
 
 function determineCodehashVersion(codehash: string) {
   return determineNftCodehashVersion(codehash)
+}
+
+// Contract codehashes whose outputs the SDK treats as NFT: the v2/v3 token and genesis
+// contracts plus the legacy v1 token contract
+export function getValidNftCodeHashArray(): string[] {
+  return [
+    ContractUtil.tokenCodeHashV3,
+    ContractUtil.tokenGenesisCodeHashV3,
+    ContractUtil.tokenCodeHash,
+    ContractUtil.tokenGenesisCodeHash,
+    'e205939ad9956673ce7da9fbd40514b30f66dc35',
+  ]
 }
 
 type Purse = {
@@ -309,6 +322,7 @@ export class NftManager {
         'Legacy MCP01 NFT v1/v2 genesis is retired. Only NFT v3 (version = 3) is allowed.'
       )
     }
+    TokenUtil.parseTokenAmount(totalSupply, 'totalSupply')
 
     if (calcFee) {
       return {
@@ -601,6 +615,7 @@ export class NftManager {
     receiverAddress,
     opreturnData,
     utxos: utxosInput,
+    changeAddress,
     noBroadcast = false,
   }: {
     genesis: string
@@ -610,6 +625,7 @@ export class NftManager {
     receiverAddress: string | mvc.Address
     opreturnData?: any
     utxos?: any[]
+    changeAddress?: string | mvc.Address
     noBroadcast?: boolean
   }) {
     const startTime = Date.now()
@@ -619,6 +635,11 @@ export class NftManager {
       this.network,
       utxosInput
     )
+    if (changeAddress) {
+      changeAddress = new mvc.Address(changeAddress, this.network)
+    } else {
+      changeAddress = utxos[0].address
+    }
 
     const senderPrivateKey = senderWif ? mvc.PrivateKey.fromWIF(senderWif) : this.purse.privateKey
     receiverAddress = new mvc.Address(receiverAddress, this.network)
@@ -631,6 +652,7 @@ export class NftManager {
       senderPrivateKey,
       receiverAddress,
       opreturnData,
+      changeAddress,
     })
 
     let txHex = txComposer.getRawHex()
@@ -751,6 +773,7 @@ export class NftManager {
       price,
       opreturnData,
 
+      sellerPrivateKey,
       changeAddress,
       middlePrivateKey,
       middleChangeAddress,
@@ -997,7 +1020,12 @@ export class NftManager {
       dustCalculator: this.dustCalculator,
     })
     // 4.4 解锁交易找零
-    let changeOutputIndex = addChangeOutput(unlockCheckTxComposer, middleChangeAddress, this.feeb)
+    let changeOutputIndex = addRequiredChangeOutput(
+      unlockCheckTxComposer,
+      middleChangeAddress,
+      this.feeb,
+      'unlock check'
+    )
     unlockP2PKHInputs(unlockCheckTxComposer, unlockCheck_p2pkhInputIndexes, utxoPrivateKeys)
 
     // 4.5 检查费率
@@ -1514,7 +1542,12 @@ export class NftManager {
     })
 
     // 4.4 解锁交易找零
-    let changeOutputIndex = addChangeOutput(unlockCheckTxComposer, middleChangeAddress, this.feeb)
+    let changeOutputIndex = addRequiredChangeOutput(
+      unlockCheckTxComposer,
+      middleChangeAddress,
+      this.feeb,
+      'unlock check'
+    )
     unlockP2PKHInputs(unlockCheckTxComposer, unlockCheck_p2pkhInputIndexes, utxoPrivateKeys)
 
     // 4.5 检查费率
@@ -1788,6 +1821,7 @@ export class NftManager {
     price,
     opreturnData,
 
+    sellerPrivateKey,
     changeAddress,
     middlePrivateKey,
     middleChangeAddress,
@@ -1803,6 +1837,7 @@ export class NftManager {
     price: number
     opreturnData?: string[] | string
 
+    sellerPrivateKey?: mvc.PrivateKey
     changeAddress: mvc.Address
     middlePrivateKey: mvc.PrivateKey
     middleChangeAddress: mvc.Address
@@ -1879,7 +1914,12 @@ export class NftManager {
       })
 
       // 2.3 添加找零输出
-      const changeOutputIndex = addChangeOutput(txComposer, middleChangeAddress, this.feeb)
+      const changeOutputIndex = addRequiredChangeOutput(
+        txComposer,
+        middleChangeAddress,
+        this.feeb,
+        'sell'
+      )
       unlockP2PKHInputs(txComposer, p2pkhInputIndexes, utxoPrivateKeys)
 
       // 2.4检查最终费率
@@ -1932,6 +1972,8 @@ export class NftManager {
 
       receiverAddress,
       opreturnData,
+      changeAddress,
+      senderPrivateKey: sellerPrivateKey,
     })
 
     return { sellTxComposer, txComposer }
@@ -2014,6 +2056,7 @@ export class NftManager {
 
     opreturnData = null,
     receiverAddress,
+    changeAddress = utxos[0].address,
   }: {
     utxos: Utxo[]
     utxoPrivateKeys: mvc.PrivateKey[]
@@ -2027,9 +2070,9 @@ export class NftManager {
     opreturnData?: string[] | string
 
     receiverAddress: mvc.Address
+    changeAddress?: mvc.Address
   }) {
     const txComposer = new TxComposer()
-    const changeAddress = this.purse.address
     const version = determineNftCodehashVersion(codehash)
 
     // prevouts
@@ -2076,7 +2119,7 @@ export class NftManager {
       txComposer,
       nftInput,
       nftAddress,
-      CONTRACT_TYPE.BCP01_NFT_GENESIS
+      CONTRACT_TYPE.BCP01_NFT
     )
 
     // 1.5 prevouts添加nft utxo
@@ -2197,7 +2240,7 @@ export class NftManager {
     if (calcFee) {
       return {
         fee: estimateSatoshis,
-        txid: txComposer.getTxId,
+        txid: txComposer.getTxId(),
         txHex: txComposer.getRawHex(),
         tx: txComposer.getTx(),
       }
@@ -2990,13 +3033,18 @@ export class NftManager {
     if (!hasProtoFlag(scriptBuf) || getProtoType(scriptBuf) !== PROTO_TYPE.NFT) {
       return null
     }
+    // Anyone can append the proto flag to arbitrary data, so only an output of a known
+    // contract is an NFT (MH-1)
+    const codehash = nftProto.getQueryCodehash(scriptBuf)
+    if (!getValidNftCodeHashArray().includes(codehash)) {
+      return null
+    }
     const dataPart = nftProto.parseDataPart(scriptBuf)
     const nftAddress = mvc.Address.fromPublicKeyHash(
       Buffer.from(dataPart.nftAddress, 'hex'),
       network
     ).toString()
     const genesis = nftProto.getQueryGenesis(scriptBuf)
-    const codehash = nftProto.getQueryCodehash(scriptBuf)
     const sensibleId = nftProto.getQuerySensibleID(scriptBuf)
     return {
       codehash,

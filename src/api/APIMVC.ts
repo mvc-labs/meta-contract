@@ -25,6 +25,10 @@ export class APIMVC implements ApiBase {
   privateKey: any
   publicKey: any
   network: API_NET
+  // The public metalet.space wallet api only serves getRawTxData and is used when no custom
+  // serverBase is given. It belongs to a third party, so the credentials configured for
+  // serverBase are never sent there.
+  private metaletWalletApiBase: string
   constructor(apiNet: API_NET, serverBase?: string) {
     this.network = apiNet
     if (apiNet == API_NET.MAIN) {
@@ -35,6 +39,7 @@ export class APIMVC implements ApiBase {
     if (serverBase) {
       this.serverBase = serverBase
     }
+    this.metaletWalletApiBase = serverBase ? '' : 'https://www.metalet.space/wallet-api/v4'
   }
 
   public authorize(options: AuthorizationOption) {
@@ -176,19 +181,21 @@ export class APIMVC implements ApiBase {
    * @param {string} txid
    */
   public async getRawTxData(txid: string): Promise<string> {
-    // let path = `/tx/${txid}/raw`
-    let url = `https://www.metalet.space/wallet-api/v4/mvc/tx/raw`
+    if (this.metaletWalletApiBase) {
+      let _res: any = await Net.httpGet(
+        this.metaletWalletApiBase + `/mvc/tx/raw`,
+        {
+          net: this.network,
+          txId: txid,
+        },
+        {}
+      )
+      return _res.data.hex
+    }
 
-    let _res: any = await Net.httpGet(
-      url,
-      {
-        net: this.network,
-        txId: txid,
-      },
-      {}
-    )
-
-    return _res.data.hex
+    let path = `/tx/${txid}/raw`
+    let _res: any = await Net.httpGet(this.serverBase + path, {}, { headers: this._getHeaders(path) })
+    return _res.hex
   }
 
   /**
@@ -420,7 +427,7 @@ export class APIMVC implements ApiBase {
         sellerAddress: v.address,
         satoshisPrice: v.price,
         price: v.price,
-      }))[0]
+      }))
     return ret
   }
 

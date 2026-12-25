@@ -30,6 +30,7 @@ import {
   PLACE_HOLDER_SIG,
 } from '../common/utils'
 import { TokenGenesisFactory } from './contract-factory/tokenGenesis'
+import { TokenInputShape } from './contract-factory/unlockingScriptSize'
 import { TOKEN_TRANSFER_TYPE, TokenTransferCheckFactory } from './contract-factory/tokenTransferCheck'
 import * as ftProto from './contract-proto/token.proto'
 import { DustCalculator } from '../common/DustCalculator'
@@ -41,13 +42,15 @@ import {
   addContractOutput,
   addOpreturnOutput,
   addP2PKHInputs,
+  addRequiredChangeOutput,
   checkFeeRate,
   prepareUtxos,
+  resolveUtxoPrivateKeys,
   unlockP2PKHInputs,
 } from '../helpers/transactionHelpers'
 import { getGenesisIdentifiers } from '../helpers/contractHelpers'
 import { dummyTxId } from '../common/dummy'
-import { hasProtoFlag } from '../common/protoheader'
+import { getProtoType, hasProtoFlag, PROTO_TYPE } from '../common/protoheader'
 import {
   TOKEN_UNLOCK_TYPE,
   TokenUnlockContractCheckFactory,
@@ -70,20 +73,38 @@ function checkParamGenesis(genesis) {
 
 export { ContractUtil }
 
+// Contract codehashes whose outputs the SDK treats as FT: the v2/v3 token and genesis contracts
+// plus the legacy v1 token contracts that are still accepted for transfers
+export function getValidFtCodeHashArray(): string[] {
+  return [
+    ContractUtil.tokenCodeHashV3,
+    ContractUtil.tokenGenesisCodeHashV3,
+    ContractUtil.tokenCodeHash,
+    ContractUtil.tokenGenesisCodeHash,
+    '57344f46cc0d0c8dfea7af3300b1b3a0f4216c04',
+    'a2421f1e90c6048c36745edd44fad682e8644693',
+    'e205939ad9956673ce7da9fbd40514b30f66dc35',
+    'c9cc7bbd1010b44873959a8b1a2bcedeb62302b7',
+  ]
+}
+
 function checkParamCodehash(codehash) {
   $.checkArgument(_.isString(codehash), 'Invalid Argument: codehash should be a string')
   $.checkArgument(codehash.length == 40, `Invalid Argument: codehash.length must be 40`)
   $.checkArgument(
-    codehash == ContractUtil.tokenCodeHashV3 ||
-      codehash == ContractUtil.tokenGenesisCodeHashV3 ||
-      codehash == ContractUtil.tokenCodeHash ||
-      codehash == ContractUtil.tokenGenesisCodeHash ||
-      codehash === '57344f46cc0d0c8dfea7af3300b1b3a0f4216c04' ||
-      codehash === 'a2421f1e90c6048c36745edd44fad682e8644693' ||
-      codehash === 'e205939ad9956673ce7da9fbd40514b30f66dc35' ||
-      codehash === 'c9cc7bbd1010b44873959a8b1a2bcedeb62302b7',
+    getValidFtCodeHashArray().includes(codehash),
     `a valid codehash should be ${ContractUtil.tokenCodeHashV3} (v3) or ${ContractUtil.tokenCodeHash} (v2), but the provided is ${codehash} `
   )
+}
+
+//Issuing and minting sign every fee input right away, so the key of every fee utxo has to be known
+function checkParamFeeUtxoKeys(utxos: Utxo[], utxoPrivateKeys: mvc.PrivateKey[]) {
+  if (utxoPrivateKeys.length < utxos.length) {
+    throw new CodeError(
+      ErrCode.EC_INVALID_ARGUMENT,
+      'the fee utxos have no private key to sign with: provide the wif of every utxo'
+    )
+  }
 }
 
 export function determineCodehashVersion(codehash: string) {
@@ -124,17 +145,7 @@ function checkParamReceivers(receivers: TokenReceiver[]) {
       )
     }
 
-    let amountStr = receiver.amount.toString().trim()
-    if (!/^-?\d+$/.test(amountStr)) {
-      throw new CodeError(
-        ErrCode.EC_INVALID_ARGUMENT,
-        `${ErrorName}: receiver[${i}] amount must be an integer string but got ${receiver.amount}`
-      )
-    }
-    let amount = new BN(amountStr)
-    if (amount.lten(0)) {
-      throw `receiver amount must greater than 0 but now is ${receiver.amount}`
-    }
+    TokenUtil.parseTokenAmount(receiver.amount, `${ErrorName}: receiver[${i}] amount`)
   }
 }
 
@@ -146,6 +157,15 @@ function parseSensibleID(sensibleID: string) {
     genesisTxId,
     genesisOutputIndex,
   }
+}
+
+// The transactions behind each token input, which the tx proofs of the unlocking scripts scale with
+function getTokenInputShapes(tokenInputArray: FtUtxo[]): TokenInputShape[] {
+  return tokenInputArray.map((v) => ({
+    txInputCount: v.satotxInfo?.txInputsCount || 4,
+    txOutputCount: v.satotxInfo?.txOutputsCount || 4,
+    prevTxOutputCount: v.prevTokenTx ? v.prevTokenTx.outputs.length : 4,
+  }))
 }
 
 type Utxo = {
@@ -216,7 +236,9 @@ type FtUtxo = {
     preTxId?: string
     preOutputIndex?: number
     preTxHex?: string
+    prevInputIndex?: number
     txInputsCount?: number
+    txOutputsCount?: number
   }
 
   tx?: any
@@ -359,6 +381,7 @@ export class FtManager {
     )
 
     const utxoInfo = await prepareUtxos(this.purse, this.api, this.network, utxosInput)
+    checkParamFeeUtxoKeys(utxoInfo.utxos, utxoInfo.utxoPrivateKeys)
     if (changeAddress) {
       changeAddress = new mvc.Address(changeAddress, this.network)
     } else {
@@ -466,6 +489,7 @@ export class FtManager {
     }
 
     const utxoInfo = await this._pretreatUtxos(utxos)
+    checkParamFeeUtxoKeys(utxoInfo.utxos, utxoInfo.utxoPrivateKeys)
     if (changeAddress) {
       changeAddress = new mvc.Address(changeAddress, this.network)
     } else {
@@ -474,7 +498,7 @@ export class FtManager {
     let genesisPrivateKey = new mvc.PrivateKey(genesisWif)
     let genesisPublicKey = genesisPrivateKey.toPublicKey()
     receiverAddress = new mvc.Address(receiverAddress, this.network)
-    tokenAmount = new BN(tokenAmount.toString())
+    tokenAmount = TokenUtil.parseTokenAmount(tokenAmount, 'tokenAmount')
 
     let { txComposer } = await this._mint({
       version,
@@ -604,8 +628,8 @@ export class FtManager {
       opreturnScriptHex = txComposer.getOutput(opreturnOutputIndex).script.toHex()
     }
 
-    const prevInputIndex = 0 // TODO: 0?
     const genesisTx = genesisUtxo.satotxInfo.tx as mvc.Transaction
+    const prevInputIndex = genesisUtxo.satotxInfo.prevInputIndex
     const inputRes = TokenUtil.getTxInputProof(genesisTx, prevInputIndex)
     const genesisTxInputProof = new TxInputProof(inputRes[0])
     const genesisTxHeader = inputRes[1] as Bytes // TODO:
@@ -737,8 +761,35 @@ export class FtManager {
 
     let txHex = await this.api.getRawTxData(genesisUtxo.txId)
     const tx = new mvc.Transaction(txHex)
-    let preTxId = tx.inputs[0].prevTxId.toString('hex')
-    let preOutputIndex = tx.inputs[0].outputIndex
+    //The genesis input of the tx is not necessarily its first input, and the tx may spend genesis
+    //utxos of other tokens, which share the genesis codehash. It is the input spending the first
+    //genesis output, or a genesis output carrying the same sensibleID
+    let prevInputIndex = 0
+    const genesisScriptBuf = tx.outputs[genesisUtxo.outputIndex].script.toBuffer()
+    const { txid: genesisTxid, index: genesisIndex } = ftProto.getSensibleID(genesisScriptBuf)
+    if (genesisTxid != '00'.repeat(32)) {
+      tx.inputs.find((input, inputIndex) => {
+        if (input.prevTxId.toString('hex') == genesisTxid && input.outputIndex == genesisIndex) {
+          prevInputIndex = inputIndex
+          return true
+        }
+        let script = new mvc.Script(input.script)
+        if (script.chunks.length > 0) {
+          const lockingScriptBuf = TokenUtil.getLockingScriptFromPreimage(script.chunks[0].buf)
+          if (
+            lockingScriptBuf &&
+            ftProto.getQueryCodehash(lockingScriptBuf) == genesisContract.getCodeHash() &&
+            ftProto.getQuerySensibleID(lockingScriptBuf) == ftProto.getQuerySensibleID(genesisScriptBuf)
+          ) {
+            prevInputIndex = inputIndex
+            return true
+          }
+        }
+      })
+    }
+    const genesisTxInput = tx.inputs[prevInputIndex]
+    let preTxId = genesisTxInput.prevTxId.toString('hex')
+    let preOutputIndex = genesisTxInput.outputIndex
     let preTxHex = await this.api.getRawTxData(preTxId)
     genesisUtxo.satotxInfo = {
       txId: genesisUtxo.txId,
@@ -748,6 +799,7 @@ export class FtManager {
       preOutputIndex,
       preTxHex,
       tx,
+      prevInputIndex,
     }
 
     let output = tx.outputs[genesisUtxo.outputIndex]
@@ -832,7 +884,7 @@ export class FtManager {
       stx.addOutput(TokenGenesisFactory.getLockingScriptSize(version))
     }
 
-    stx.addOutput(TokenFactory.getLockingScriptSize(version))
+    stx.addOutput(TokenFactory.getOutputScriptSize(version))
     if (opreturnData) {
       stx.addOpReturnOutput(mvc.Script.buildSafeDataOut(opreturnData).toBuffer().length)
     }
@@ -931,7 +983,8 @@ export class FtManager {
   }
 
   private async _pretreatUtxos(
-    paramUtxos?: ParamUtxo[]
+    paramUtxos?: ParamUtxo[],
+    utxoPrivateKey?: string | mvc.PrivateKey
   ): Promise<{ utxos: Utxo[]; utxoPrivateKeys: mvc.PrivateKey[] }> {
     let utxoPrivateKeys = []
     let utxos: Utxo[] = []
@@ -944,13 +997,16 @@ export class FtManager {
         utxoPrivateKeys.push(this.purse.privateKey)
       })
     } else {
-      paramUtxos.forEach((v) => {
-        if (v.wif) {
-          let privateKey = new mvc.PrivateKey(v.wif)
-          utxoPrivateKeys.push(privateKey)
-          v.address = privateKey.toAddress(this.network).toString() //Compatible with the old version, only wif is provided but no address is provided
-        }
-      })
+      //One key for every fee utxo, or a wif on each of them
+      const privateKeys = utxoPrivateKey
+        ? paramUtxos.map(() => new mvc.PrivateKey(utxoPrivateKey))
+        : resolveUtxoPrivateKeys(paramUtxos)
+      utxoPrivateKeys = privateKeys
+      paramUtxos = paramUtxos.map((v, index) => ({
+        ...v,
+        //Compatible with the old version, only wif is provided but no address is provided
+        address: privateKeys[index] ? privateKeys[index].toAddress(this.network) : v.address,
+      }))
     }
     paramUtxos.forEach((v) => {
       utxos.push({
@@ -1227,7 +1283,7 @@ export class FtManager {
 
     const version = determineCodehashVersion(codehash)
 
-    let utxoInfo = await this._pretreatUtxos(utxos)
+    let utxoInfo = await this._pretreatUtxos(utxos, utxoPrivateKey)
     if (changeAddress) {
       changeAddress = new mvc.Address(changeAddress, this.network)
     } else {
@@ -1241,7 +1297,7 @@ export class FtManager {
       genesis,
       ftUtxos: ftUtxoInfo.ftUtxos,
       utxos: utxoInfo.utxos,
-      utxoPrivateKey: utxoInfo.utxoPrivateKeys[0],
+      utxoPrivateKeys: utxoInfo.utxoPrivateKeys,
       changeAddress,
       opreturnData,
     })
@@ -1476,6 +1532,12 @@ export class FtManager {
         (pre, index) => ftUtxos[index].tokenAmount.add(pre),
         BN.Zero
       )
+      if (mergeTokenAmountSum.gt(TokenUtil.MAX_UINT64)) {
+        throw new CodeError(
+          ErrCode.EC_INVALID_ARGUMENT,
+          `merged token amount ${mergeTokenAmountSum.toString(10)} exceeds the uint64 maximum ${TokenUtil.MAX_UINT64.toString(10)}`
+        )
+      }
       receivers = [
         {
           address: ftChangeAddress.toString(),
@@ -1672,6 +1734,7 @@ export class FtManager {
       ftUtxo.satotxInfo.preTxId = preTxId
       ftUtxo.satotxInfo.preOutputIndex = preOutputIndex
       ftUtxo.satotxInfo.txInputsCount = tx.inputs.length
+      ftUtxo.satotxInfo.txOutputsCount = tx.outputs.length
 
       ftUtxo.satoshis = tx.outputs[ftUtxo.outputIndex].satoshis
       ftUtxo.lockingScript = tx.outputs[ftUtxo.outputIndex].script
@@ -1861,7 +1924,12 @@ export class FtManager {
       satoshis: this.getDustThreshold(tokenTransferCheckContract.lockingScript.toBuffer().length),
     })
     // add change output for transfer check transaction
-    let changeOutputIndex = transferCheckTxComposer.appendChangeOutput(middleChangeAddress, this.feeb)
+    let changeOutputIndex = addRequiredChangeOutput(
+      transferCheckTxComposer,
+      middleChangeAddress,
+      this.feeb,
+      'transfer check'
+    )
 
     // unlock the fee utxo for transfer check transaction
     let unsignSigPlaceHolderSize = 0
@@ -2176,7 +2244,7 @@ export class FtManager {
    * @param genesis genesis of the token
    * @param ftUtxos ft utxos to burn(must be transferred to the zero address)
    * @param utxos utxos to pay the fee
-   * @param utxoPrivateKey private keys of the utxos(fee paying utxos)
+   * @param utxoPrivateKeys private keys of the utxos(fee paying utxos), aligned with utxos
    * @param changeAddress the address to receive the change satoshis
    * @param opreturnData opreturn data
    * @private
@@ -2187,7 +2255,7 @@ export class FtManager {
     genesis,
     ftUtxos,
     utxos,
-    utxoPrivateKey,
+    utxoPrivateKeys,
     changeAddress,
     opreturnData,
   }: {
@@ -2195,7 +2263,7 @@ export class FtManager {
     genesis: string
     ftUtxos: FtUtxo[]
     utxos: Utxo[]
-    utxoPrivateKey: mvc.PrivateKey
+    utxoPrivateKeys: mvc.PrivateKey[]
     changeAddress: mvc.Address
     opreturnData?: any
   }) {
@@ -2210,7 +2278,7 @@ export class FtManager {
       )
     }
 
-    if (!utxoPrivateKey) {
+    if (!utxoPrivateKeys.length) {
       throw new CodeError(
         ErrCode.EC_INVALID_ARGUMENT,
         'No private key detected for the utxos, please provide the private key for the utxos '
@@ -2295,11 +2363,16 @@ export class FtManager {
       satoshis: this.getDustThreshold(tokenUnlockCheckContract.lockingScript.toBuffer().length),
     })
     // add change
-    let unlockCheckChangeOutputIndex = unlockCheckTxComposer.appendChangeOutput(utxos[0].address, this.feeb)
+    let unlockCheckChangeOutputIndex = addRequiredChangeOutput(
+      unlockCheckTxComposer,
+      utxos[0].address,
+      this.feeb,
+      'unlock check'
+    )
 
     // unlock the fee utxo for unlock check transaction
-    unlockCheckP2pkhInputIndices.forEach((inputIndex) => {
-      unlockCheckTxComposer.unlockP2PKHInput(utxoPrivateKey, inputIndex)
+    unlockCheckP2pkhInputIndices.forEach((inputIndex, idx) => {
+      unlockCheckTxComposer.unlockP2PKHInput(utxoPrivateKeys[idx], inputIndex)
     })
     let unsignSigPlaceHolderSize = 0
 
@@ -2549,8 +2622,9 @@ export class FtManager {
       txComposer.getInput(unlockCheckInputIndex).setScript(unlockingContract.toScript() as mvc.Script)
     }
 
+    // the only p2pkh input spends the change of the unlock check tx, which is paid to utxos[0]
     p2pkhInputIndexs.forEach((inputIndex) => {
-      txComposer.unlockP2PKHInput(utxoPrivateKey, inputIndex)
+      txComposer.unlockP2PKHInput(utxoPrivateKeys[0], inputIndex)
     })
     checkFeeRate(txComposer, this.feeb)
 
@@ -2594,18 +2668,19 @@ export class FtManager {
     let routeCheckUnlockingSize = TokenTransferCheckFactory.calUnlockingScriptSize(
       tokenTransferType,
       p2pkhInputNum,
-      inputTokenNum,
+      getTokenInputShapes(tokenInputArray),
       outputTokenNum,
-      opreturnData
+      opreturnData,
+      version
     )
     let tokenUnlockingSize = TokenFactory.calUnlockingScriptSize(
       dummyTransferCheckContract,
       p2pkhInputNum,
-      inputTokenNum,
+      getTokenInputShapes(tokenInputArray),
       outputTokenNum
     )
 
-    let tokenLockingSize = TokenFactory.getLockingScriptSize(version)
+    let tokenLockingSize = TokenFactory.getOutputScriptSize(version)
 
     let stx1 = new SizeTransaction(this.feeb, this.dustCalculator)
     for (let i = 0; i < p2pkhInputNum; i++) {
@@ -2667,15 +2742,17 @@ export class FtManager {
     let routeCheckUnlockingSize = TokenUnlockContractCheckFactory.calUnlockingScriptSize(
       tokenUnlockType,
       p2pkhInputNum,
-      inputTokenNum,
+      getTokenInputShapes(tokenInputArray),
       1,
-      opreturnData
+      opreturnData,
+      version
     )
     let tokenUnlockingSize = TokenFactory.calUnlockingScriptSize(
       dummyTransferCheckContract,
       p2pkhInputNum,
-      inputTokenNum,
-      0
+      getTokenInputShapes(tokenInputArray),
+      0,
+      ftProto.OP_UNLOCK_FROM_CONTRACT
     )
 
     let stx1 = new SizeTransaction(this.feeb, this.dustCalculator)
@@ -2905,7 +2982,13 @@ export class FtManager {
     protoVersion: number
     protoType: number
   } {
-    if (!hasProtoFlag(scriptBuf)) {
+    if (!hasProtoFlag(scriptBuf) || getProtoType(scriptBuf) !== PROTO_TYPE.FT) {
+      return null
+    }
+    // Anyone can append the proto flag to arbitrary data, so only an output of a known
+    // contract is an FT (MH-1)
+    const codehash = ftProto.getQueryCodehash(scriptBuf)
+    if (!getValidFtCodeHashArray().includes(codehash)) {
       return null
     }
     const dataPart = ftProto.parseDataPart(scriptBuf)
@@ -2914,7 +2997,6 @@ export class FtManager {
       network
     ).toString()
     const genesis = ftProto.getQueryGenesis(scriptBuf)
-    const codehash = ftProto.getQueryCodehash(scriptBuf)
     const sensibleId = ftProto.getQuerySensibleID(scriptBuf)
     return {
       codehash,

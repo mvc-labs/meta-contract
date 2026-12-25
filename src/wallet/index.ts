@@ -114,10 +114,21 @@ export class Wallet {
   public async merge(options?: BroadcastOptions) {
     const txComposer = new TxComposer()
     let utxos = []
+    //An api without cursor paging repeats the first page for any flag (or reports none),
+    //so paging stops as soon as a page brings no new outpoint. A page may still repeat
+    //the last outpoint of the page before it, which says nothing about the pages after it
+    const seen = new Set<string>()
     let currentUtxos = await this.blockChainApi.getUnspents(this.address.toString())
     while (currentUtxos.length) {
-      utxos = [...utxos, ...currentUtxos]
+      const newUtxos = currentUtxos.filter((v) => {
+        const outpoint = `${v.txId}:${v.outputIndex}`
+        if (seen.has(outpoint)) return false
+        seen.add(outpoint)
+        return true
+      })
+      utxos = [...utxos, ...newUtxos]
       const flag = currentUtxos[currentUtxos.length - 1].flag
+      if (!flag || newUtxos.length === 0) break
       currentUtxos = await this.blockChainApi.getUnspents(this.address.toString(), flag)
     }
     utxos.forEach((v) => {
@@ -199,7 +210,8 @@ export class Wallet {
   public async sendOpReturn(opreturnData: any, options?: BroadcastOptions) {
     const txComposer = new TxComposer()
     // pick enough amount for writing opreturn
-    const amountRequired = this.feeb * mvc.Script.buildSafeDataOut(opreturnData).getData().length + 100
+    // Script.getData() only measures the first data push of a multi part opreturn, so the whole script is sized
+    const amountRequired = this.feeb * mvc.Script.buildSafeDataOut(opreturnData).toBuffer().length + 100
     let utxos = await this.blockChainApi.getUnspents(this.address.toString())
     // pick enough utxo instead of all utxo
     const pickedUtxo = this.pickUtxo(utxos, amountRequired)
@@ -216,6 +228,8 @@ export class Wallet {
     pickedUtxo.forEach((v, index) => {
       txComposer.unlockP2PKHInput(this.privateKey, index)
     })
+
+    checkFeeRate(txComposer, this.feeb)
 
     return await this.broadcastTxComposer(txComposer, options)
   }
