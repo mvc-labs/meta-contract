@@ -1,5 +1,4 @@
 import * as mvc from '../mvc'
-import { CodeError, ErrCode } from '../common/error'
 import { Net } from '../net'
 import {
   API_NET,
@@ -8,16 +7,9 @@ import {
   FungibleTokenBalance,
   FungibleTokenSummary,
   FungibleTokenUnspent,
-  NonFungibleTokenSummary,
   NonFungibleTokenUnspent,
   SA_utxo,
 } from './index'
-
-type ResData = {
-  code: number
-  data: any
-  msg: string
-}
 
 export class APIMVC implements ApiBase {
   serverBase: string
@@ -354,35 +346,6 @@ export class APIMVC implements ApiBase {
     return ret
   }
 
-  /**
-   * 查询某人持有的所有NFT Token列表。获得持有的nft数量计数
-   * @param {String} address
-   * @returns
-   */
-  public async getNonFungibleTokenSummary(address: string): Promise<NonFungibleTokenSummary[]> {
-    let url = `https://api.sensiblequery.com/nft/summary/${address}`
-    let _res = await Net.httpGet(url, {})
-    const { code, data, msg } = _res as ResData
-    if (code != 0) {
-      throw new CodeError(ErrCode.EC_SENSIBLE_API_ERROR, `request api failed. [url]:${url} [msg]:${msg}`)
-    }
-
-    let ret: NonFungibleTokenSummary[] = []
-    data.forEach((v) => {
-      ret.push({
-        codehash: v.codehash,
-        genesis: v.genesis,
-        sensibleId: v.sensibleId,
-        count: v.count,
-        pendingCount: v.pendingCount,
-        metaTxId: v.metaTxId,
-        metaOutputIndex: v.metaOutputIndex,
-        supply: v.supply,
-      })
-    })
-    return ret
-  }
-
   public async getNftSellUtxo(
     codehash: string,
     genesis: string,
@@ -448,20 +411,6 @@ export class APIMVC implements ApiBase {
         price: v.price,
       }))
     return ret
-  }
-
-  public async getOutpointSpent(txId: string, index: number) {
-    let url = `https://api.sensiblequery.com/tx/${txId}/out/${index}/spent`
-    let _res = await Net.httpGet(url, {})
-    const { code, data, msg } = _res as ResData
-    if (code != 0) {
-      return null
-    }
-    if (!data) return null
-    return {
-      spentTxId: data.txid,
-      spentInputIndex: data.idx,
-    }
   }
 
   public async getXpubLiteUtxo(xpub: string) {

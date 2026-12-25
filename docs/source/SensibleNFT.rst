@@ -1237,55 +1237,6 @@ Example
 ------------------------------------------------------------------------------
 
 
-getSummary
-=====================
-
-.. code-block:: javascript
-
-    nft.getSummary(address)
-
-Query the nft summary infos of address.
-
-
-----------
-Parameters
-----------
-
-* ``address`` - ``string``: token address.
-
--------
-Returns
--------
-
-``Promise`` returns :ref:`NonFungibleTokenSummary[]<NonFungibleTokenSummary>`
-
--------
-Example
--------
-
-.. code-block:: javascript
-
-    const nft = new SensibleNFT({});
-
-    let summarys = await nft.getSummary("1FVyetCQrPdjNaG962bqYA5EL6q1JxNET3");
-    console.log(summarys)
-    >
-    [
-       {
-            codehash: '0d0fc08db6e27dc0263b594d6b203f55fb5282e2',
-            genesis: 'b7ee2f4e92d4d4e5f1959106bd4d87437b3d8341',
-            sensibleId: '03403cc27a7c95e283789e0f147222a1b3611e063620889897fae498c798213400000000',
-            count: 3,
-            pendingCount: 0,
-            metaTxId: '8424d5efb0c11f574d7f045959bdc233c17804312c9ca1e196cebdae2b2646ea',
-            metaOutputIndex: 1,
-            supply: 3
-        }
-    ]
-
-------------------------------------------------------------------------------
-
-
 getSummaryDetail
 =====================
 

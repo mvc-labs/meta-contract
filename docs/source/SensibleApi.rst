@@ -4,7 +4,7 @@
 SensibleApi
 ===========
 
-The ``SensibleApi`` object provides calls to some interfaces of `sensiblequery <https://api.sensiblequery.com/swagger/index.html>`_
+The ``SensibleApi`` object provides calls to the blockchain api selected by ``API_TARGET``.
 
 
 
@@ -247,52 +247,6 @@ Example
 
 ------------------------------------------------------------------------------
 
-getOutpointSpent
-================================
-
-.. code-block:: javascript
-
-    sensibleApi.getOutpointSpent(txid, index)
-
-Get the spend info of the outpoint.
-
-----------
-Parameters
-----------
-
-* ``txid`` - ``string``: the id of transaction
-* ``index`` - ``number``: the index of output.
-
--------
-Returns
--------
-
-``Promise`` returns ``Object``:
-* ``spentTxId`` - ``string``: the id of the spenting transaction
-* ``spentInputIndex`` - ``number``: the input index of the spenting transaction
-
-If there is no spend, null is returned.
-
--------
-Example
--------
-
-.. code-block:: javascript
-
-   const sensibleApi = new sensible.SensibleApi(API_NET.MAIN);
-
-    let spent = await sensibleApi.getOutpointSpent("62b37ce3bb9f2b146abef0faa4dcc7dd6d9266880923b0ae5a1237bf2b4c25cf",1);
-    console.log(spent);
-
-    >
-    {
-        spentTxId: '283b8c9047a9e5d002e9520761b4d51cd06a85877b9ca865b5643fbfd1af786c',
-        spentInputIndex: 1
-    }
-------------------------------------------------------------------------------
-
-
-
 getFungibleTokenUnspents
 =====================
 
@@ -532,56 +486,6 @@ Example
     }
 
 ------------------------------------------------------------------------------
-
-getNonFungibleTokenSummary
-================================
-
-.. code-block:: javascript
-
-    sensibleApi.getNonFungibleTokenSummary(address)
-
-Get all nfts of the address.
-
-----------
-Parameters
-----------
-
-* ``address`` - ``string``: the owner address
-
-
--------
-Returns
--------
-
-``Promise`` returns :ref:`NonFungibleTokenSummary[]<NonFungibleTokenSummary>`
-
--------
-Example
--------
-
-.. code-block:: javascript
-
-   const sensibleApi = new sensible.SensibleApi(API_NET.MAIN);
-
-    let nftSummary = await sensibleApi.getNonFungibleTokenSummary("1FVyetCQrPdjNaG962bqYA5EL6q1JxNET3");
-    console.log(nftSummary);
-
-    >
-    [
-       {
-            codehash: '0d0fc08db6e27dc0263b594d6b203f55fb5282e2',
-            genesis: 'b7ee2f4e92d4d4e5f1959106bd4d87437b3d8341',
-            sensibleId: '03403cc27a7c95e283789e0f147222a1b3611e063620889897fae498c798213400000000',
-            count: 3,
-            pendingCount: 0,
-            metaTxId: '8424d5efb0c11f574d7f045959bdc233c17804312c9ca1e196cebdae2b2646ea',
-            metaOutputIndex: 1,
-            supply: 3
-        }
-    ]
-
-------------------------------------------------------------------------------
-
 
 getNftSellUtxo
 ================================
