@@ -1,6 +1,7 @@
 node_modules
 .vscode/*
 dist/
+.worktrees/
 .DS_Store
 docs/build
 .idea

@@ -1,0 +1,5 @@
+// Shim for the browser bundle, keep this file.
+// mvc-scrypt's compiler lookup (dist/findCompiler.js) does `require("process")`, and browserify 17
+// ships no builtin for it, so the dependency walk ends up at <repo root>/process. Without this file
+// `npx gulp` fails with "Can't walk dependency graph". The module stays empty on purpose: the
+// lookup is never reached in a browser.
